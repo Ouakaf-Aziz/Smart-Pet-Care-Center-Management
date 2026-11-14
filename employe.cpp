@@ -101,7 +101,7 @@ bool EmployeSQL::ajouter()
 
     query.prepare(
         "INSERT INTO EMPLOYE "
-        "(ID_EMPLOYR, NOM, PRENOM, EMAIL, ADRESSE, TELEPHONE, "
+        "(ID_EMPLOYE, NOM, PRENOM, EMAIL, ADRESSE, TELEPHONE, "
         "SALAIRE, DATE_EMBAUCHE, STATUT, POSTE, MOT_DE_PASSE) "
         "VALUES "
         "(:id, :nom, :prenom, :email, :adresse, :telephone, "
@@ -143,7 +143,7 @@ bool EmployeSQL::supprimer()
 
     query.prepare(
         "DELETE FROM EMPLOYE "
-        "WHERE ID_EMPLOYR = :id"
+        "WHERE ID_EMPLOYE = :id"
         );
 
     query.bindValue(":id", id);
@@ -179,7 +179,7 @@ bool EmployeSQL::modifier()
         "STATUT = :statut, "
         "POSTE = :poste, "
         "MOT_DE_PASSE = :mot_de_passe "
-        "WHERE ID_EMPLOYR = :id"
+        "WHERE ID_EMPLOYE = :id"
         );
 
     query.bindValue(":id", id);
@@ -216,7 +216,7 @@ QSqlQueryModel* EmployeSQL::afficher()
     QSqlQuery query;
 
     query.prepare(
-        "SELECT ID_EMPLOYR, NOM, PRENOM, EMAIL, ADRESSE, "
+        "SELECT ID_EMPLOYE, NOM, PRENOM, EMAIL, ADRESSE, "
         "TELEPHONE, SALAIRE, DATE_EMBAUCHE, STATUT, POSTE, "
         "MOT_DE_PASSE "
         "FROM EMPLOYE"

@@ -11,7 +11,7 @@
 #include <QVector>
 
 // Accès à la table Oracle RENDEZ_VOUS
-// (ID_RDV NUMBER, ID_EMPLOYE -> EMPLOYE.ID_EMPLOYR, ID_ANIMAL -> ANIMAL, DATE_RDV DATE,
+// (ID_RDV NUMBER, ID_EMPLOYE -> EMPLOYE.ID_EMPLOYE, ID_ANIMAL -> ANIMAL, DATE_RDV DATE,
 //  HEURE_RDV DATE (seule l'heure compte), TYPE_RDV, DUREE_RDV NUMBER, PRIORITE, SALLE,
 //  STATUT_RDV NOT NULL : "Planifié" à l'ajout, inchangé à la modification)
 class RendezVous

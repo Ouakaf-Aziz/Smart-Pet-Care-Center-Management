@@ -221,7 +221,7 @@ bool RendezVous::animalExiste(int id)
 bool RendezVous::employeExiste(int id)
 {
     QSqlQuery query;
-    query.prepare("SELECT COUNT(*) FROM EMPLOYE WHERE ID_EMPLOYR = :id");
+    query.prepare("SELECT COUNT(*) FROM EMPLOYE WHERE ID_EMPLOYE = :id");
     query.bindValue(":id", id);
     if (query.exec() && query.next())
         return query.value(0).toInt() > 0;
