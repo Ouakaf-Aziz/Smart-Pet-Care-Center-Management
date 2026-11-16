@@ -1,10 +1,14 @@
-#include "mainwindow.h"
+#include "gsmartpetcare.h"
+#include "connection.h"          // ← AJOUT
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QPalette>
 #include <QStyleFactory>
+#include <QMessageBox>           // ← AJOUT
 
-// Force un theme clair (fond blanc), meme si Windows est en mode sombre
+// Force un thème clair (fond blanc), même si Windows est en mode sombre
+// (boîtes de dialogue, calendrier déroulant, etc. restent lisibles)
 static void appliquerThemeClair(QApplication &app)
 {
     app.setStyle(QStyleFactory::create("Fusion"));
@@ -40,10 +44,29 @@ int main(int argc, char *argv[])
         qputenv("QT_QPA_PLATFORM", "windows:darkmode=0");
 #endif
 
+    // Dossier de données de l'application (visages.json du module employés : empreintes de visage).
+    // Mêmes noms que l'ancienne application « GestionEmployes » : les visages déjà enregistrés sont conservés.
+    QCoreApplication::setOrganizationName("PetNova");
+    QCoreApplication::setApplicationName("GestionEmployes");
+
     QApplication a(argc, argv);
     appliquerThemeClair(a);
 
-    MainWindow w;
-    w.show();
-    return QApplication::exec();
+    // ===== AJOUT : connexion à la base de données Oracle =====
+    Connection& c = Connection::createInstance();
+    bool test = c.createConnection();
+
+    if (!test) {
+        QMessageBox::critical(nullptr, QObject::tr("Base de données"),
+                              QObject::tr("Échec de la connexion à la base de données.\n"
+                                          "Vérifiez la source ODBC, l'utilisateur et le mot de passe."),
+                              QMessageBox::Cancel);
+        return -1;               // on quitte : l'application ne peut pas fonctionner sans la base
+    }
+    // =========================================================
+
+    GSmartPetCare w;
+    w.showMaximized();      // plein écran : la page des employés est large (tableau + fiche)
+    return a.exec();
+
 }
