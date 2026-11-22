@@ -104,9 +104,13 @@ private:
     // ----- Page « Gestion des rendez-vous » -----
     void initialiserRdv();
     void configurerTableau();
-    void ajouterChampsManquants(); // crée « Animal » et « ID employé » dans le formulaire s'ils n'existent pas
+    void ajouterChampsManquants(); // crée « Animal », « Employé » et « ID employé » dans le formulaire s'ils n'existent pas
+    bool verifierEmail(const QString &action, const QString &detail, int idAnimal);
+                                   // envoie un code à l'e-mail du PROPRIÉTAIRE de l'animal (table ANIMAL) : true seulement si le code saisi est correct
     void chargerDepuisBase();      // remplit le tableau avec la table RENDEZ_VOUS
     void remplirComboAnimaux();    // liste déroulante « Animal » depuis la table ANIMAL
+    void remplirComboEmployes();   // liste déroulante « Employé » depuis la table EMPLOYE
+    void remplirCompletionSalles(); // propositions du champ texte « Salle »
     void rafraichirRdv();          // relit les animaux et les rendez-vous depuis la base
     QVariant idAnimalSaisi() const;
     QVariant idEmployeSaisi() const;
@@ -135,15 +139,14 @@ private:
     QVector<Animal> m_vueAnimaux;
     int m_idEnModification = -1;
 
-    RendezVous m_rdv;                 // accès à la base de données (toutes les requêtes SQL)
+    // (toutes les requêtes SQL des rendez-vous sont dans la classe RendezVous : méthodes statiques)
     int m_ligneEnModification = -1;   // -1 = mode « Ajouter »
-    int m_colIdEmploye = -1;          // colonne « id employe »
-    int m_colIdAnimal  = -1;          // colonne « Id animal »
     int m_colAnimal = -1;             // colonne « Animal » du tableau (-1 si absente)
     int m_colAction = 7;              // colonne « Actions » (toujours la dernière)
     QComboBox *m_comboAnimal = nullptr;
     QLineEdit *m_editIdAnimal = nullptr;
     QLineEdit *m_editIdEmploye = nullptr;
+    QComboBox *m_comboEmploye = nullptr;
     QCheckBox *m_checkEmail  = nullptr;
 };
 
