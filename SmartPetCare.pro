@@ -26,7 +26,7 @@ RESOURCES += \
     resources.qrc
 
 # --- Optional face recognition support ---------------------------------------
-DEFINES += FACE_MODELS_DIR=\\\"$$PWD/models\\\"
+#DEFINES += FACE_MODELS_DIR=\\\"$$PWD/models\\\"
 
 unix {
     CONFIG += link_pkgconfig
