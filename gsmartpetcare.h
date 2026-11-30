@@ -105,8 +105,6 @@ private:
     void initialiserRdv();
     void configurerTableau();
     void ajouterChampsManquants(); // crée « Animal », « Employé » et « ID employé » dans le formulaire s'ils n'existent pas
-    bool verifierEmail(const QString &action, const QString &detail, int idAnimal);
-                                   // envoie un code à l'e-mail du PROPRIÉTAIRE de l'animal (table ANIMAL) : true seulement si le code saisi est correct
     void chargerDepuisBase();      // remplit le tableau avec la table RENDEZ_VOUS
     void remplirComboAnimaux();    // liste déroulante « Animal » depuis la table ANIMAL
     void remplirComboEmployes();   // liste déroulante « Employé » depuis la table EMPLOYE
@@ -120,7 +118,7 @@ private:
     void modifierLigne(int row);   // charge la ligne dans le formulaire
     void supprimerLigne(int row);
     void nouveauFormulaire();      // formulaire vide, mode « Ajouter »
-    bool genererPdf(const QString &chemin);
+    bool genererPdf(const QString &chemin, const QList<QStringList> &lignes);   // lignes lues en SQL
 
     // ----- Module Animal : interface et état d'affichage -----
     void configurerPageAnimaux();

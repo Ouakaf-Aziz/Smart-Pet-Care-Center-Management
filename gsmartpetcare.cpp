@@ -446,24 +446,6 @@ void GSmartPetCare::ajouterChampsManquants()
 // Vérification de l'e-mail du propriétaire (métier avancé)
 // ---------------------------------------------------------------------------
 
-// Envoie un code à l'e-mail du propriétaire de l'animal (ANIMAL.EMAIL_PROPRIETAIRE, retrouvé par ID_ANIMAL)
-// et attend qu'il soit saisi correctement. Retourne false (l'opération doit être abandonnée) si
-// l'e-mail est absent/invalide, si l'envoi échoue ou si le code n'est pas validé.
-bool GSmartPetCare::verifierEmail(const QString &action, const QString &detail, int idAnimal)
-{
-    const QString email = idAnimal > 0 ? RendezVous::emailProprietaire(idAnimal) : QString();
-
-    if (!RendezVous::emailValide(email)) {
-        QMessageBox::warning(this, QString::fromUtf8("Email du propriétaire"),
-                             QString::fromUtf8("%1 nécessite l'e-mail du propriétaire de l'animal, mais l'adresse "
-                                               "enregistrée dans la table ANIMAL est absente ou invalide%2.")
-                                 .arg(action, email.isEmpty() ? QString() : " (« " + email + " »)"));
-        return false;
-    }
-
-    return RendezVous::verifierEmail(this, email, action, detail);
-}
-
 // ---------------------------------------------------------------------------
 // Tableau
 // ---------------------------------------------------------------------------
@@ -608,53 +590,19 @@ void GSmartPetCare::rafraichirRdv()
 void GSmartPetCare::chargerDepuisBase()
 {
     QTableWidget *t = ui->tableWidgetRdv;
-    QList<QStringList> lignes = RendezVous::afficher();
+    // Recherche (nom d'animal) et tri sont faits par Oracle : WHERE ... LIKE et ORDER BY
+    // (voir RendezVous::afficher). Tri : 0 date, 1 heure, 2 animal, 3 priorité, 4 durée.
+    const QList<QStringList> lignes = RendezVous::afficher(ui->lineEditRechercheRdv->text(),
+                                                          static_cast<RendezVous::Tri>(ui->comboBoxTriRdv->currentIndex()));
 
     if (lignes.isEmpty() && !RendezVous::getDerniereErreur().isEmpty()) {
         QMessageBox::warning(this, "Base de données",
                              "Impossible de lire les rendez-vous :\n" + RendezVous::getDerniereErreur());
     }
 
-    // --- Recherche par nom d'animal (sans tenir compte des majuscules ni des accents) ---
-    auto normaliser = [](const QString &x) {
-        QString n = x.normalized(QString::NormalizationForm_D);
-        n.remove(QRegularExpression("[\\p{Mn}]"));
-        return n.trimmed().toLower();
-    };
-    const QString recherche = normaliser(ui->lineEditRechercheRdv->text());
-    if (!recherche.isEmpty()) {
-        QList<QStringList> filtrees;
-        for (const QStringList &l : lignes)
-            if (normaliser(l[7]).contains(recherche))
-                filtrees << l;
-        lignes = filtrees;
-    }
-
-    // --- Tri (colonnes de l : 0 id, 1 priorité, 2 durée, 5 heure HH:mm, 6 date dd/MM/yyyy, 7 animal) ---
-    auto cleDate  = [](const QStringList &l) { return QDate::fromString(l[6], "dd/MM/yyyy"); };
-    auto cleHeure = [](const QStringList &l) { return QTime::fromString(l[5], "HH:mm"); };
-    auto rangPriorite = [&](const QString &p) {     // « très urgent » avant « urgent », puis le reste
-        const QString x = normaliser(p);
-        if (x.startsWith("tr") && x.contains("urgent")) return 0;
-        if (x.contains("urgent")) return 1;
-        return 2;
-    };
-    const int tri = ui->comboBoxTriRdv->currentIndex();
-    std::stable_sort(lignes.begin(), lignes.end(), [&](const QStringList &a, const QStringList &b) {
-        switch (tri) {
-        case 1:  if (cleHeure(a) != cleHeure(b)) return cleHeure(a) < cleHeure(b);
-                 return cleDate(a) < cleDate(b);
-        case 2:  return QString::compare(normaliser(a[7]), normaliser(b[7])) < 0;
-        case 3:  return rangPriorite(a[1]) < rangPriorite(b[1]);
-        case 4:  return a[2].toInt() < b[2].toInt();
-        default: if (cleDate(a) != cleDate(b)) return cleDate(a) < cleDate(b);
-                 return cleHeure(a) < cleHeure(b);
-        }
-    });
-
+    // l : ID, priorité, durée, type, salle, heure, date, nom animal, id animal, id employé, nom employé
     t->setRowCount(0);
     for (const QStringList &l : lignes) {
-        // l : ID, priorité, durée, type, salle, heure, date, nom animal, id animal, id employé, nom employé
         const int idNum = l[0].toInt();
         QStringList valeurs = l.mid(0, 7);
         valeurs[ColId] = formaterId(idNum);   // 8 -> 08
@@ -860,54 +808,47 @@ void GSmartPetCare::enregistrerRdv()
     const QVariant animal  = idAnimalSaisi();
     const QVariant employe = idEmployeSaisi();
 
+    // Un seul objet RendezVous porte les données du formulaire : c'est lui qui vérifie, puis s'enregistre
+    const RendezVous rdv(id, priorite, duree, type, salle, heure, date,
+                         animal.toInt(), employe.toInt());
+
     // Blocage des conflits : même salle, même employé ou même animal sur un créneau qui se chevauche.
     // Rien n'est enregistré (ni e-mail envoyé) ; on propose le premier créneau libre selon la priorité.
-    {
-        const RendezVous aVerifier(id, priorite, duree, type, salle, heure, date,
-                                   animal.toInt(), employe.toInt());
-        const QStringList conflits = aVerifier.conflits();
-        if (!conflits.isEmpty()) {
-            const int niveau = RendezVous::niveauPriorite(priorite);
-            const QList<QPair<QDateTime, int>> propositions = RendezVous::creneauxSelonPriorite(
-                qMax(date, QDate::currentDate()), duree, salle, employe.toInt(), niveau,
-                animal.toInt(), modification ? id : 0, 1);
+    const QStringList conflits = rdv.conflits();
+    if (!conflits.isEmpty()) {
+        const int niveau = RendezVous::niveauPriorite(priorite);
+        const QList<QPair<QDateTime, int>> propositions =
+            rdv.proposerCreneaux(qMax(date, QDate::currentDate()), 1);
 
-            QString message = QString::fromUtf8("Ce rendez-vous est en conflit avec :\n\n• ")
-                              + conflits.join("\n• ")
-                              + QString::fromUtf8("\n\nL'enregistrement est bloqué.");
-            if (propositions.isEmpty()) {
-                QMessageBox::warning(this, "Conflit de rendez-vous",
-                                     message + QString::fromUtf8("\n\nAucun créneau libre trouvé pour ces critères : "
-                                                                 "changez la salle, l'employé ou la durée."));
-            } else {
-                const QDateTime d = propositions.first().first;
-                const QString question = message
-                    + QString::fromUtf8("\n\nPremier créneau libre%1 : le %2 à %3.\nVoulez-vous l'utiliser ?")
-                          .arg(niveau > 0 ? QString::fromUtf8(" (priorité respectée)") : QString(),
-                               d.date().toString("dd/MM/yyyy"), d.time().toString("HH:mm"));
-                if (QMessageBox::question(this, "Conflit de rendez-vous", question) == QMessageBox::Yes) {
-                    if (d.date() < ui->dateEditRdv->minimumDate())
-                        ui->dateEditRdv->setMinimumDate(d.date());
-                    ui->dateEditRdv->setDate(d.date());
-                    ui->timeEditRdv->setTime(d.time());
-                    // le formulaire est mis à jour : cliquez de nouveau sur « Enregistrer »
-                }
+        QString message = QString::fromUtf8("Ce rendez-vous est en conflit avec :\n\n• ")
+                          + conflits.join("\n• ")
+                          + QString::fromUtf8("\n\nL'enregistrement est bloqué.");
+        if (propositions.isEmpty()) {
+            QMessageBox::warning(this, "Conflit de rendez-vous",
+                                 message + QString::fromUtf8("\n\nAucun créneau libre trouvé pour ces critères : "
+                                                             "changez la salle, l'employé ou la durée."));
+        } else {
+            const QDateTime d = propositions.first().first;
+            const QString question = message
+                + QString::fromUtf8("\n\nPremier créneau libre%1 : le %2 à %3.\nVoulez-vous l'utiliser ?")
+                      .arg(niveau > 0 ? QString::fromUtf8(" (priorité respectée)") : QString(),
+                           d.date().toString("dd/MM/yyyy"), d.time().toString("HH:mm"));
+            if (QMessageBox::question(this, "Conflit de rendez-vous", question) == QMessageBox::Yes) {
+                if (d.date() < ui->dateEditRdv->minimumDate())
+                    ui->dateEditRdv->setMinimumDate(d.date());
+                ui->dateEditRdv->setDate(d.date());
+                ui->timeEditRdv->setTime(d.time());
+                // le formulaire est mis à jour : cliquez de nouveau sur « Enregistrer »
             }
-            return;
         }
+        return;
     }
 
     // Métier avancé : l'ajout / la modification n'a lieu que si l'e-mail du propriétaire de l'animal est vérifié (code reçu par mail)
-    const QString detail = QString::fromUtf8("RDV %1 : %2, le %3 à %4 (%5 min), salle %6")
-                               .arg(formaterId(id), type, date.toString("dd/MM/yyyy"), heure.toString("HH:mm"))
-                               .arg(duree).arg(salle);
-    if (!verifierEmail(modification ? QString::fromUtf8("Modification d'un rendez-vous")
-                                    : QString::fromUtf8("Ajout d'un rendez-vous"), detail, animal.toInt()))
+    if (!rdv.verifierEmail(this, modification ? QString::fromUtf8("Modification d'un rendez-vous")
+                                               : QString::fromUtf8("Ajout d'un rendez-vous")))
         return;                      // e-mail non vérifié : rien n'est enregistré, le formulaire reste tel quel
 
-    // Un objet RendezVous porte toutes les données ; c'est lui qui s'enregistre dans la base
-    const RendezVous rdv(id, priorite, duree, type, salle, heure, date,
-                         animal.toInt(), employe.toInt());
     const bool ok = modification ? rdv.modifier() : rdv.ajouter();
 
     if (!ok) {
@@ -940,17 +881,18 @@ void GSmartPetCare::supprimerLigne(int r)
     if (rep != QMessageBox::Yes)
         return;
 
+    // Le rendez-vous est relu dans la base : l'objet connaît son animal (donc l'e-mail du propriétaire)
+    RendezVous rdv;
+    if (!rdv.charger(idNumerique(idAffiche))) {
+        QMessageBox::critical(this, "Base de données",
+                              QString::fromUtf8("Impossible de lire le rendez-vous :\n") + RendezVous::getDerniereErreur());
+        return;
+    }
+
     // Métier avancé : la suppression n'a lieu que si l'e-mail du propriétaire est vérifié (code reçu par mail)
-    auto cellule = [t, r](int col) { return t->item(r, col) ? t->item(r, col)->text() : QString(); };
-    const QString detail = QString::fromUtf8("RDV %1 : %2, le %3 à %4")
-                               .arg(idAffiche, cellule(ColType), cellule(ColDate), cellule(ColHeure));
-    const QVariant idAnimalLigne = t->item(r, ColId) ? t->item(r, ColId)->data(RoleIdAnimal) : QVariant();
-    if (!verifierEmail(QString::fromUtf8("Suppression d'un rendez-vous"), detail,
-                       idAnimalLigne.isValid() ? idAnimalLigne.toInt() : 0))
+    if (!rdv.verifierEmail(this, QString::fromUtf8("Suppression d'un rendez-vous")))
         return;                      // e-mail non vérifié : le rendez-vous est conservé
 
-    RendezVous rdv;
-    rdv.setId(idNumerique(idAffiche));
     if (!rdv.supprimer()) {
         QMessageBox::critical(this, "Base de données",
                               QString::fromUtf8("La suppression a échoué :\n") + RendezVous::getDerniereErreur());
@@ -976,8 +918,16 @@ void GSmartPetCare::afficherStatistiques()
 // Bouton « Exporter PDF » : demande où enregistrer le fichier puis génère le PDF
 void GSmartPetCare::exporterPdf()
 {
-    if (ui->tableWidgetRdv->rowCount() == 0) {
-        QMessageBox::information(this, "Exporter PDF", "Aucun rendez-vous à exporter.");
+    // Les rendez-vous à exporter sont lus directement dans Oracle (même recherche et même tri
+    // que ceux choisis à l'écran), pas dans le tableau de l'interface.
+    const QList<QStringList> lignes = RendezVous::afficher(ui->lineEditRechercheRdv->text(),
+                                                          static_cast<RendezVous::Tri>(ui->comboBoxTriRdv->currentIndex()));
+    if (lignes.isEmpty()) {
+        if (!RendezVous::getDerniereErreur().isEmpty())
+            QMessageBox::warning(this, "Exporter PDF",
+                                 "Impossible de lire les rendez-vous :\n" + RendezVous::getDerniereErreur());
+        else
+            QMessageBox::information(this, "Exporter PDF", "Aucun rendez-vous à exporter.");
         return;
     }
 
@@ -994,7 +944,7 @@ void GSmartPetCare::exporterPdf()
     if (!chemin.endsWith(".pdf", Qt::CaseInsensitive))
         chemin += ".pdf";
 
-    if (!genererPdf(chemin)) {
+    if (!genererPdf(chemin, lignes)) {
         QMessageBox::critical(this, "Exporter PDF",
                               "Impossible de créer le fichier PDF.\n"
                               "Vérifiez que le fichier n'est pas ouvert dans un autre programme.");
@@ -1009,9 +959,8 @@ void GSmartPetCare::exporterPdf()
 }
 
 // Construit le document (titre + tableau) et l'écrit dans le fichier PDF
-bool GSmartPetCare::genererPdf(const QString &chemin)
+bool GSmartPetCare::genererPdf(const QString &chemin, const QList<QStringList> &lignes)
 {
-    QTableWidget *t = ui->tableWidgetRdv;
 
     // Colonnes exportées (la colonne Actions est ignorée)
     const QStringList entetes = {
@@ -1025,7 +974,7 @@ bool GSmartPetCare::genererPdf(const QString &chemin)
     html += QString("<p style='color:#6B7280;'>")
             + QString::fromUtf8("Exporté le ")
             + QDateTime::currentDateTime().toString("dd/MM/yyyy HH:mm")
-            + QString(" - %1 rendez-vous</p>").arg(t->rowCount());
+            + QString(" - %1 rendez-vous</p>").arg(lignes.size());
 
     html += "<table width='100%' cellspacing='0' cellpadding='7'>";
 
@@ -1038,17 +987,18 @@ bool GSmartPetCare::genererPdf(const QString &chemin)
     }
     html += "</tr>";
 
-    // Lignes de données
-    for (int r = 0; r < t->rowCount(); ++r) {
+    // Lignes de données (lues dans Oracle) : ID, priorité, durée, type, salle, heure, date
+    for (int r = 0; r < lignes.size(); ++r) {
+        const QStringList &l = lignes.at(r);
+        QStringList valeurs = l.mid(0, 7);
+        valeurs[0] = formaterId(l[0].toInt());   // 8 -> 08
+
         const QString fond = (r % 2 == 0) ? "#FFFFFF" : "#EEF3F1";
         html += "<tr>";
         for (int col = 0; col < entetes.size(); ++col) {
-            const QTableWidgetItem *it = t->item(r, col);
-            const QString texte = it ? it->text() : QString();
-
             QString style = QString("background-color:%1; color:#1F2A37;").arg(fond);
             html += QString("<td align='center' style='%1'>%2</td>")
-                        .arg(style, texte.toHtmlEscaped());
+                        .arg(style, valeurs[col].toHtmlEscaped());
         }
         html += "</tr>";
     }

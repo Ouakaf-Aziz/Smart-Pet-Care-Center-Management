@@ -37,7 +37,18 @@
 #include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <QVector>
 #include <algorithm>
+
+// ===========================================================================
+//  Plan du fichier
+//    1. Outils internes (namespace anonyme)        6. Lectures SQL : afficher (recherche + tri), listes
+//    2. Constructeurs                              7. Statistiques
+//    3. CRUD : ajouter / modifier / supprimer /    8. Confirmation des rendez-vous (bouton « Confirmer RDV »)
+//       confirmer / charger                        9. Calendrier intelligent (créneaux libres, conflits)
+//    4. Petits outils : estConfirme, niveauPriorite 10. Vérification de l'e-mail par code (SMTP)
+//    5. Métiers de l'objet : conflits, decrire
+// ===========================================================================
 
 QString RendezVous::derniereErreur;
 
@@ -56,6 +67,7 @@ const QTime HEURE_FERMETURE(18, 0);
 const QTime PAUSE_DEBUT(12, 0);
 const QTime PAUSE_FIN(13, 0);
 const int   PAS_MINUTES = 15;          // un créneau peut commencer toutes les 15 minutes
+const int   JOURS_RECHERCHE = 30;      // les créneaux sont cherchés sur 30 jours (7 si urgent)
 // Les dimanches sont ignorés (voir creneauxLibres)
 
 QString fr(const char *texte) { return QString::fromUtf8(texte); }
@@ -71,6 +83,16 @@ int idNumerique(const QString &texte)
 }
 
 bool estAnnule(const QString &statut) { return statut.trimmed().toLower().startsWith("annul"); }
+
+// Ligne renvoyée par RendezVous::afficher()  ->  objet RendezVous
+RendezVous rdvDe(const QStringList &l)
+{
+    RendezVous r(l[cId].toInt(), l[cPriorite], l[cDuree].toInt(), l[cType], l[cSalle].trimmed(),
+                 QTime::fromString(l[cHeure], "HH:mm"), QDate::fromString(l[cDate], "dd/MM/yyyy"),
+                 l[cIdAnimal].toInt(), l[cIdEmploye].toInt());
+    r.setStatut(l[cStatut]);
+    return r;
+}
 
 bool estUrgent(const QString &priorite)
 {
@@ -184,7 +206,7 @@ QPixmap dessinerHistogramme(const QString &titre, const QList<QPair<QString, int
 
 } // namespace
 
-// ==================== CONSTRUCTEURS ====================
+// ==================== 2. CONSTRUCTEURS ====================
 RendezVous::RendezVous()
     : id(0), duree(0), idAnimal(0), idEmploye(0)
 {
@@ -220,7 +242,7 @@ QVector<RendezVous> RendezVous::rendezVousAnimal(int idAnimal)
     return liste;
 }
 
-// ==================== AJOUTER ====================
+// ==================== 3. CRUD : AJOUTER ====================
 bool RendezVous::ajouter() const
 {
     QSqlQuery query;
@@ -325,6 +347,44 @@ bool RendezVous::confirmer() const
     return true;
 }
 
+// ==================== CHARGER ====================
+// Remplit l'objet avec le rendez-vous « idRdv » lu dans la table RENDEZ_VOUS.
+bool RendezVous::charger(int idRdv)
+{
+    QSqlQuery query;
+    query.prepare("SELECT PRIORITE, DUREE_RDV, TYPE_RDV, SALLE, TO_CHAR(HEURE_RDV, 'HH24:MI'), "
+                  "DATE_RDV, ID_ANIMAL, ID_EMPLOYE, STATUT_RDV "
+                  "FROM RENDEZ_VOUS WHERE ID_RDV = :id");
+    query.bindValue(":id", idRdv);
+
+    if (!query.exec()) {
+        derniereErreur = query.lastError().text();
+        qDebug() << "SELECT RENDEZ_VOUS (charger) :" << derniereErreur;
+        return false;
+    }
+    if (!query.next()) {
+        derniereErreur = "Rendez-vous introuvable.";
+        return false;
+    }
+
+    QDate d = query.value(5).toDate();
+    if (!d.isValid())
+        d = query.value(5).toDateTime().date();
+
+    id        = idRdv;
+    priorite  = query.value(0).toString();
+    duree     = query.value(1).toInt();
+    type      = query.value(2).toString();
+    salle     = query.value(3).toString();
+    heure     = QTime::fromString(query.value(4).toString(), "HH:mm");
+    date      = d;
+    idAnimal  = query.value(6).toInt();
+    idEmploye = query.value(7).toInt();
+    statut    = query.value(8).toString();
+    return true;
+}
+
+// ==================== 4. PETITS OUTILS ====================
 bool RendezVous::estConfirme(const QString &statut)
 {
     return statut.trimmed().toLower().startsWith("confirm");
@@ -338,7 +398,16 @@ int RendezVous::niveauPriorite(const QString &priorite)
     return p.startsWith("tr") ? 2 : 1;      // « trés urgent » / « très urgent » = 2, « urgent » = 1
 }
 
-// ==================== CONFLITS (blocage à l'ajout / à la modification) ====================
+// ==================== 5. MÉTIERS DE L'OBJET ====================
+// Texte court qui décrit le rendez-vous (utilisé dans l'e-mail de vérification)
+QString RendezVous::decrire() const
+{
+    return fr("RDV %1 : %2, le %3 à %4 (%5 min), salle %6")
+        .arg(formaterId(id), type, date.toString("dd/MM/yyyy"), heure.toString("HH:mm"))
+        .arg(duree).arg(salle);
+}
+
+// Conflits (blocage à l'ajout / à la modification)
 QStringList RendezVous::conflits() const
 {
     // Même ordre de colonnes que afficher() (voir l'énumération Champ)
@@ -356,19 +425,50 @@ QStringList RendezVous::conflits() const
     return messages;
 }
 
-// ==================== AFFICHER ====================
-QList<QStringList> RendezVous::afficher()
+// ==================== 6. LECTURES SQL : AFFICHER (recherche + tri en SQL) ====================
+QList<QStringList> RendezVous::afficher(const QString &recherche, Tri tri)
 {
     QList<QStringList> liste;
-    QSqlQuery query;
+    derniereErreur.clear();      // une liste vide = « aucun résultat », pas une ancienne erreur
 
-    if (!query.exec("SELECT r.ID_RDV, r.PRIORITE, r.DUREE_RDV, r.TYPE_RDV, r.SALLE, "
-                    "TO_CHAR(r.HEURE_RDV, 'HH24:MI'), r.DATE_RDV, a.NOM_ANIMAL, "
-                    "r.ID_ANIMAL, r.ID_EMPLOYE, TRIM(e.NOM || ' ' || e.PRENOM), r.STATUT_RDV "
-                    "FROM RENDEZ_VOUS r "
-                    "LEFT JOIN ANIMAL a ON a.ID_ANIMAL = r.ID_ANIMAL "
-                    "LEFT JOIN EMPLOYE e ON e.ID_EMPLOYE = r.ID_EMPLOYE "
-                    "ORDER BY r.ID_RDV")) {
+    // --- Recherche par nom d'animal : WHERE ... LIKE (sans majuscules ni accents) ---
+    // Le texte saisi est mis en majuscules sans accents ici ; côté Oracle, CONVERT(..., 'US7ASCII')
+    // enlève les accents du nom de l'animal. Les caractères % _ \ saisis sont protégés (ESCAPE).
+    QString terme = recherche.normalized(QString::NormalizationForm_D);
+    terme.remove(QRegularExpression("[\\p{Mn}]"));
+    terme = terme.trimmed().toUpper();
+    terme.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+
+    // --- Tri : ORDER BY (liste fixe, jamais de texte saisi dans la requête) ---
+    QString orderBy;
+    switch (tri) {
+    case ParDate:     orderBy = "r.DATE_RDV ASC, TO_CHAR(r.HEURE_RDV, 'HH24:MI') ASC, r.ID_RDV ASC"; break;
+    case ParHeure:    orderBy = "TO_CHAR(r.HEURE_RDV, 'HH24:MI') ASC, r.DATE_RDV ASC, r.ID_RDV ASC"; break;
+    case ParAnimal:   orderBy = "UPPER(CONVERT(a.NOM_ANIMAL, 'US7ASCII')) ASC NULLS FIRST, r.ID_RDV ASC"; break;
+    case ParPriorite: orderBy = "CASE WHEN UPPER(CONVERT(r.PRIORITE, 'US7ASCII')) LIKE 'TR%URGENT%' THEN 0 "
+                       "WHEN UPPER(CONVERT(r.PRIORITE, 'US7ASCII')) LIKE '%URGENT%' THEN 1 "
+                       "ELSE 2 END ASC, r.ID_RDV ASC"; break;
+    case ParDuree:    orderBy = "r.DUREE_RDV ASC, r.ID_RDV ASC"; break;
+    case ParId:
+    default:          orderBy = "r.ID_RDV ASC"; break;
+    }
+
+    QString sql = "SELECT r.ID_RDV, r.PRIORITE, r.DUREE_RDV, r.TYPE_RDV, r.SALLE, "
+                  "TO_CHAR(r.HEURE_RDV, 'HH24:MI'), r.DATE_RDV, a.NOM_ANIMAL, "
+                  "r.ID_ANIMAL, r.ID_EMPLOYE, TRIM(e.NOM || ' ' || e.PRENOM), r.STATUT_RDV "
+                  "FROM RENDEZ_VOUS r "
+                  "LEFT JOIN ANIMAL a ON a.ID_ANIMAL = r.ID_ANIMAL "
+                  "LEFT JOIN EMPLOYE e ON e.ID_EMPLOYE = r.ID_EMPLOYE ";
+    if (!terme.isEmpty())
+        sql += "WHERE UPPER(CONVERT(a.NOM_ANIMAL, 'US7ASCII')) LIKE :recherche ESCAPE '\\' ";
+    sql += "ORDER BY " + orderBy;
+
+    QSqlQuery query;
+    query.prepare(sql);
+    if (!terme.isEmpty())
+        query.bindValue(":recherche", "%" + terme + "%");
+
+    if (!query.exec()) {
         derniereErreur = query.lastError().text();
         qDebug() << "SELECT RENDEZ_VOUS :" << derniereErreur;
         return liste;
@@ -496,7 +596,7 @@ QString RendezVous::getDerniereErreur()
 }
 
 // ===========================================================================
-//                         STATISTIQUES (bouton « Statistiques »)
+//                  7. STATISTIQUES (bouton « Statistiques »)
 // ===========================================================================
 QList<QPair<QString, int>> RendezVous::compterParMois()
 {
@@ -657,7 +757,7 @@ void RendezVous::afficherStatistiques(QWidget *parent)
 }
 
 // ===========================================================================
-//                   CONFIRMATION (bouton « Confirmer RDV »)
+//             8. CONFIRMATION (bouton « Confirmer RDV »)
 // ===========================================================================
 
 // Colore en vert les rendez-vous confirmés du tableau (l'état est relu dans la base)
@@ -818,15 +918,16 @@ bool RendezVous::confirmerRdv(QWidget *page)
 }
 
 // ===========================================================================
-//              CALENDRIER INTELLIGENT (bouton « Calendrier intelligent »)
+//         9. CALENDRIER INTELLIGENT (bouton « Calendrier intelligent »)
 // ===========================================================================
 
-// Premiers créneaux libres (non chevauchants) à partir d'un jour donné
-QList<QDateTime> RendezVous::creneauxLibres(const QDate &depuis, int dureeMin,
-                                            const QString &salle, int idEmploye,
-                                            int idAnimal, int max, int jours, int exclureId, int niveau)
+// Premiers créneaux libres (non chevauchants) de CE rendez-vous, à partir d'un jour donné
+QList<QDateTime> RendezVous::creneauxLibres(const QDate &depuis, int max) const
 {
     QList<QDateTime> resultat;
+    const int     dureeMin      = duree;                    // on utilise les attributs de l'objet
+    const int     exclureId     = id;                       // le rendez-vous ne bloque pas lui-même
+    const int     niveau        = niveauPriorite(priorite);
     const QString salleCherchee = salle.trimmed();
     if (dureeMin <= 0 || max <= 0 || (salleCherchee.isEmpty() && idEmploye <= 0))
         return resultat;
@@ -846,7 +947,7 @@ QList<QDateTime> RendezVous::creneauxLibres(const QDate &depuis, int dureeMin,
     // Selon la priorité : urgent = créneaux toutes les 5 min sur 7 jours au plus ;
     // très urgent = en plus, la pause de 12:00 à 13:00 est autorisée (urgence médicale).
     const int  pas      = niveau >= 1 ? 5 : PAS_MINUTES;
-    const int  horizon  = niveau >= 1 ? qMin(jours, 7) : jours;
+    const int  horizon  = niveau >= 1 ? qMin(JOURS_RECHERCHE, 7) : JOURS_RECHERCHE;
     const bool pauseOk  = niveau >= 2;
 
     const QDateTime maintenant = QDateTime::currentDateTime();
@@ -882,23 +983,23 @@ QList<QDateTime> RendezVous::creneauxLibres(const QDate &depuis, int dureeMin,
 
 // Créneaux selon la priorité. Très urgent sans employé choisi : on essaie tous les employés
 // et on garde les créneaux les plus proches (le premier de la liste est le plus tôt possible).
-QList<QPair<QDateTime, int>> RendezVous::creneauxSelonPriorite(const QDate &depuis, int dureeMin,
-                                                               const QString &salle, int idEmploye,
-                                                               int niveau, int idAnimal,
-                                                               int exclureId, int max)
+QList<QPair<QDateTime, int>> RendezVous::proposerCreneaux(const QDate &depuis, int max) const
 {
     QList<QPair<QDateTime, int>> resultat;
-    if (niveau >= 2 && idEmploye <= 0) {
-        for (const auto &e : listerEmployes())
-            for (const QDateTime &d : creneauxLibres(depuis, dureeMin, salle, e.first, idAnimal, 1, 7, exclureId, niveau))
+    if (niveauPriorite(priorite) >= 2 && idEmploye <= 0) {
+        for (const auto &e : listerEmployes()) {
+            RendezVous essai(*this);                  // même rendez-vous, avec cet employé
+            essai.setIdEmploye(e.first);
+            for (const QDateTime &d : essai.creneauxLibres(depuis, 1))
                 resultat.append({ d, e.first });
+        }
         std::sort(resultat.begin(), resultat.end(),
                   [](const QPair<QDateTime, int> &a, const QPair<QDateTime, int> &b) { return a.first < b.first; });
         while (resultat.size() > max)
             resultat.removeLast();
         return resultat;
     }
-    for (const QDateTime &d : creneauxLibres(depuis, dureeMin, salle, idEmploye, idAnimal, max, 30, exclureId, niveau))
+    for (const QDateTime &d : creneauxLibres(depuis, max))
         resultat.append({ d, idEmploye });
     return resultat;
 }
@@ -981,9 +1082,7 @@ bool resoudreConflit(QWidget *parent, const QList<QStringList> &rdvs, int idA, i
 
     // 2) Autre créneau libre (même employé, même salle, même animal ; la priorité est respectée)
     const QDate depuis = qMax(debut.date(), QDate::currentDate());
-    const QList<QDateTime> libres = RendezVous::creneauxLibres(
-        depuis, mobile[cDuree].toInt(), mobile[cSalle].trimmed(), mobile[cIdEmploye].toInt(),
-        mobile[cIdAnimal].toInt(), 3, 30, idM, RendezVous::niveauPriorite(mobile[cPriorite]));
+    const QList<QDateTime> libres = rdvDe(mobile).creneauxLibres(depuis, 3);
     for (const QDateTime &d : libres) {
         QStringList cand = mobile;
         cand[cDate]  = d.date().toString("dd/MM/yyyy");
@@ -1015,23 +1114,10 @@ bool resoudreConflit(QWidget *parent, const QList<QStringList> &rdvs, int idA, i
     const QStringList &nouv = versions[k];
 
     // Même règle que « Modifier » : l'e-mail du propriétaire de l'animal doit être vérifié
-    const int idAnimal = mobile[cIdAnimal].toInt();
-    const QString email = idAnimal > 0 ? RendezVous::emailProprietaire(idAnimal) : QString();
-    if (!RendezVous::emailValide(email)) {
-        QMessageBox::warning(parent, fr("Email du propriétaire"),
-                             fr("La modification nécessite l'e-mail du propriétaire de l'animal, mais l'adresse "
-                                "enregistrée est absente ou invalide."));
-        return false;
-    }
-    const QString detail = fr("%1 : %2, le %3 à %4 (%5 min), salle %6")
-                               .arg(nomMobile, nouv[cType], nouv[cDate], nouv[cHeure], nouv[cDuree], nouv[cSalle]);
-    if (!RendezVous::verifierEmail(parent, email, fr("Résolution d'un conflit (modification d'un rendez-vous)"), detail))
+    const RendezVous rdv = rdvDe(nouv);
+    if (!rdv.verifierEmail(parent, fr("Résolution d'un conflit (modification d'un rendez-vous)")))
         return false;
 
-    const RendezVous rdv(idM, nouv[cPriorite], nouv[cDuree].toInt(), nouv[cType], nouv[cSalle],
-                         QTime::fromString(nouv[cHeure], "HH:mm"),
-                         QDate::fromString(nouv[cDate], "dd/MM/yyyy"),
-                         nouv[cIdAnimal].toInt(), nouv[cIdEmploye].toInt());
     if (!rdv.modifier()) {
         QMessageBox::critical(parent, fr("Base de données"),
                               fr("La modification a échoué :\n") + RendezVous::getDerniereErreur());
@@ -1336,8 +1422,12 @@ void RendezVous::calendrierIntelligent(QWidget *page)
             return;
         }
         const QDate depuis = qMax(cal->selectedDate(), QDate::currentDate());
-        const QList<QPair<QDateTime, int>> libres =
-            creneauxSelonPriorite(depuis, spinDuree->value(), salle, idEmp, niveau);
+        RendezVous modele;                              // rendez-vous décrit par les champs de la fenêtre
+        modele.setDuree(spinDuree->value());
+        modele.setSalle(salle);
+        modele.setIdEmploye(idEmp);
+        modele.setPriorite(comboPriorite->currentText());
+        const QList<QPair<QDateTime, int>> libres = modele.proposerCreneaux(depuis);
 
         comboCreneaux->clear();
         for (int i = 0; i < libres.size(); ++i) {
@@ -1420,7 +1510,7 @@ void RendezVous::calendrierIntelligent(QWidget *page)
 }
 
 // ===========================================================================
-//   VÉRIFICATION DE L'E-MAIL PAR CODE (métier avancé)
+//   10. VÉRIFICATION DE L'E-MAIL PAR CODE (métier avancé)
 //   Avant d'ajouter, modifier ou supprimer un rendez-vous, un code à 6 chiffres est envoyé
 //   à l'adresse du champ « EMAIL » ; l'action n'a lieu que si le bon code est saisi.
 //   Envoi en SMTP (Gmail) avec le module Qt « network » uniquement.
@@ -1432,7 +1522,7 @@ namespace {
 const char *SMTP_SERVEUR      = "smtp.gmail.com";
 const int   SMTP_PORT         = 465;                           // 465 = SSL direct ; 587 = STARTTLS
 const char *SMTP_UTILISATEUR  = "asmizeineb5@gmail.com";       // compte Gmail expéditeur
-const char *SMTP_MOT_DE_PASSE = "veao lrey fwgs lcjy";         // <-- COLLEZ ICI le mot de passe d'application
+const char *SMTP_MOT_DE_PASSE = "xxxx xxxx xxxx xxxx";         // <-- COLLEZ ICI le mot de passe d'application
 
 enum class Securite { Ssl, StartTls, Aucune };                 // « Aucune » = tests locaux uniquement
 const Securite SMTP_SECURITE  = Securite::Ssl;
@@ -1563,10 +1653,13 @@ bool RendezVous::emailValide(const QString &email)
     return re.match(email.trimmed()).hasMatch();
 }
 
-// E-mail du propriétaire de l'animal (table ANIMAL, colonne EMAIL_PROPRIETAIRE).
+// E-mail du propriétaire de l'animal du rendez-vous (table ANIMAL, colonne EMAIL_PROPRIETAIRE).
 // Le nom exact de la colonne est cherché dans la base (au cas où il serait différent : EMAIL_PROP...).
-QString RendezVous::emailProprietaire(int idAnimal)
+QString RendezVous::emailProprietaire() const
 {
+    if (idAnimal <= 0)
+        return QString();
+
     QSqlQuery cherche;
     QString colonne = "EMAIL_PROPRIETAIRE";
     if (cherche.exec("SELECT COLUMN_NAME FROM USER_TAB_COLUMNS WHERE TABLE_NAME = 'ANIMAL' "
@@ -1582,16 +1675,16 @@ QString RendezVous::emailProprietaire(int idAnimal)
     return QString();
 }
 
-// Envoi d'un e-mail simple (texte + HTML). En cas d'échec, « erreur » contient la raison.
+// Envoi d'un e-mail simple (texte + HTML). En cas d'échec, derniereErreur contient la raison.
 bool RendezVous::envoyerEmail(const QString &destinataire, const QString &sujet,
-                              const QString &texte, const QString &html, QString &erreur)
+                              const QString &texte, const QString &html)
 {
     const QString expediteur = QString::fromUtf8(SMTP_UTILISATEUR);
     QString motDePasse = QString::fromUtf8(SMTP_MOT_DE_PASSE);
     motDePasse.remove(' ');                       // Google affiche le mot de passe avec des espaces
 
     if (motDePasse.isEmpty() || motDePasse.startsWith("xxxx", Qt::CaseInsensitive)) {
-        erreur = fr("Le mot de passe d'application Gmail n'est pas encore configuré "
+        derniereErreur = fr("Le mot de passe d'application Gmail n'est pas encore configuré "
                     "(constante SMTP_MOT_DE_PASSE dans RendezVous.cpp).");
         return false;
     }
@@ -1639,15 +1732,24 @@ bool RendezVous::envoyerEmail(const QString &destinataire, const QString &sujet,
         return true;
     }
 
-    erreur = err;
+    derniereErreur = err;
     return false;
 }
 
 // ==================== VÉRIFICATION PAR CODE (bouton Enregistrer / Supprimer) ====================
-bool RendezVous::verifierEmail(QWidget *parent, const QString &emailBrut,
-                                const QString &action, const QString &detail)
+bool RendezVous::verifierEmail(QWidget *parent, const QString &action) const
 {
-    const QString email = emailBrut.trimmed();
+    // L'e-mail et le détail viennent du rendez-vous lui-même (son animal, ses attributs)
+    const QString email  = emailProprietaire().trimmed();
+    const QString detail = decrire();
+
+    if (!emailValide(email)) {
+        QMessageBox::warning(parent, fr("Email du propriétaire"),
+                             fr("%1 nécessite l'e-mail du propriétaire de l'animal, mais l'adresse "
+                                "enregistrée dans la table ANIMAL est absente ou invalide%2.")
+                                 .arg(action, email.isEmpty() ? QString() : " (« " + email + " »)"));
+        return false;
+    }
 
     // Envoie un nouveau code ; retourne false (et affiche l'erreur) si l'envoi échoue
     QString code;
@@ -1672,14 +1774,13 @@ bool RendezVous::verifierEmail(QWidget *parent, const QString &emailBrut,
                "Si vous n'êtes pas à l'origine de cette demande, ignorez ce message.</p></div>")
                 .arg(action.toHtmlEscaped(), detail.toHtmlEscaped(), code).arg(VALIDITE_CODE_SEC / 60);
 
-        QString erreur;
         QApplication::setOverrideCursor(Qt::WaitCursor);
-        const bool ok = envoyerEmail(email, fr("PetNova - Code de vérification : ") + code, texte, html, erreur);
+        const bool ok = envoyerEmail(email, fr("PetNova - Code de vérification : ") + code, texte, html);
         QApplication::restoreOverrideCursor();
 
         if (!ok)
             QMessageBox::critical(parent, fr("Vérification de l'e-mail"),
-                                  fr("Impossible d'envoyer le code à %1 :\n\n%2").arg(email, erreur));
+                                  fr("Impossible d'envoyer le code à %1 :\n\n%2").arg(email, derniereErreur));
         return ok;
     };
 
