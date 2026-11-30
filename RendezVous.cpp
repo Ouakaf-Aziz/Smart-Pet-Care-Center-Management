@@ -1522,7 +1522,7 @@ namespace {
 const char *SMTP_SERVEUR      = "smtp.gmail.com";
 const int   SMTP_PORT         = 465;                           // 465 = SSL direct ; 587 = STARTTLS
 const char *SMTP_UTILISATEUR  = "asmizeineb5@gmail.com";       // compte Gmail expéditeur
-const char *SMTP_MOT_DE_PASSE = "xxxx xxxx xxxx xxxx";         // <-- COLLEZ ICI le mot de passe d'application
+const char *SMTP_MOT_DE_PASSE = "veao lrey fwgs lcjy";         // <-- COLLEZ ICI le mot de passe d'application
 
 enum class Securite { Ssl, StartTls, Aucune };                 // « Aucune » = tests locaux uniquement
 const Securite SMTP_SECURITE  = Securite::Ssl;
