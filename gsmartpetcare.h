@@ -1,24 +1,38 @@
 #ifndef GSMARTPETCARE_H
 #define GSMARTPETCARE_H
 
-#include "service.h"
-
 #include <QMainWindow>
 #include <QMap>
 #include <QObject>
 #include <QPair>
-#include <QStringList>
 #include <QVector>
 #include <QWidget>
+#include <QStringList>
+#include <QVariant>
 
-class QDialog;
+#include "RendezVous.h"
+#include "service.h"
+#include "animal.h"
+#include "employe.h"
+#include "arduino.h"          // AJOUT atelier Arduino
 
 QT_BEGIN_NAMESPACE
 namespace Ui { class GSmartPetCare; }
+class QComboBox;
+class QLineEdit;
+class QCheckBox;
+class QDialog;
+class QResizeEvent;
+class QLabel;
+class QTimer;
+class QGraphicsOpacityEffect;
+class QPropertyAnimation;
 QT_END_NAMESPACE
 
-// Fenêtre principale + page de connexion (pageLogin de gsmartpetcare.ui : email + mot de passe).
-// Les anciennes classes GSmartPetCare et Connexion sont fusionnées ici.
+// Fenêtre principale : navigation entre les pages + modules intégrés.
+//   - MODULE RENDEZ-VOUS : CRUD intégré (requêtes SQL dans la classe RendezVous)
+//   - MODULE SERVICE     : CRUD intégré (requêtes SQL dans la classe Service ; vues en bas de ce fichier)
+//   - MODULE EMPLOYÉ : interface seulement
 class GSmartPetCare : public QMainWindow
 {
     Q_OBJECT
@@ -27,23 +41,131 @@ public:
     explicit GSmartPetCare(QWidget *parent = nullptr);
     ~GSmartPetCare();
 
+protected:
+    void resizeEvent(QResizeEvent *event) override;   // réajuste les colonnes du tableau Animaux
+
 private slots:
-    void onConnecter();                 // clic sur « Connexion » (ex-Connexion::onConnecter)
-    void onDeconnecter();               // clic sur « Déconnexion »
+    // =======================================================================
+    // === SLOTS GÉNÉRAUX (NAVIGATION ENTRE PAGES) ===========================
+    // =======================================================================
+    // (la navigation est programmée dans le constructeur et dans afficherContenu)
+
+    // =======================================================================
+    // === MODULE RENDEZ-VOUS ================================================
+    // =======================================================================
+    // ----- Page « Gestion des rendez-vous » -----
+    void enregistrerRdv();        // bouton « Enregistrer » / « Mettre à jour »
+    void annulerRdv();            // bouton « Annuler » : abandonne la saisie ou la modification
+    void afficherStatistiques();  // bouton « Statistiques »
+    void exporterPdf();           // bouton « Exporter PDF »
+
+    // =======================================================================
+    // === MODULE SERVICE ====================================================
+    // =======================================================================
+    // Les slots du module Service sont dans les classes de vues GestionServices,
+    // HistoriqueServices et StatistiquesServices (fin de ce fichier).
+
+    // =======================================================================
+    // === MODULE EMPLOYÉ =====================================================
+    void onConnecte(int employeId);
+    void afficherStatistiquesEmployes(bool voirSalaires);
+    void afficherPrivileges();
+
+    // =======================================================================
+    // === MODULE ANIMAL ======================================================
+    void onEnregistrerAnimal();
+    void onSupprimerAnimal(int id);
+    void onModifierAnimal(int id);
+    void onAnnulerAnimal();
+    void onChoisirPhotoAnimal();
+    void onSelectionAnimalChangee();
+    void rafraichirTableAnimaux();
+    void onExporterPdfAnimaux();
+    void onDossierMedicalAnimal();
+    void onStatistiquesAnimaux();
+    void onChatbotAnimal();
+
+    // =======================================================================
+    // === ARDUINO : CONTROLE D'ACCES RFID ===================================
 
 private:
-    enum Page { PageLogin = 0, PageAccueil = 1, PageVisage = 2 };
-    enum Contenu { ContenuAccueil = 0, ContenuServices = 1, ContenuRDV = 2,
-                   ContenuEmployes = 3, ContenuStatsEmployes = 4, ContenuPrivileges = 5,
-                   ContenuAnimaux = 6 };
-
-    void afficherContenu(int index);
-    void afficherErreur(const QString &message);   // ex-Connexion::afficherErreur
-    void reussir(int employeId);                   // ex-Connexion::reussir
-
     Ui::GSmartPetCare *ui;
+    Arduino A;             // AJOUT : objet Arduino (atelier)
+
+    // Petite notification (toast) affichee dans la fenetre puis masquee automatiquement
+    void afficherNotification(const QString &texte, bool succes);
+    QLabel *m_toast = nullptr;
+    QTimer *m_toastTimer = nullptr;
+    QGraphicsOpacityEffect *m_toastEffet = nullptr;
+    QPropertyAnimation *m_toastAnim = nullptr;
+    BaseEmployes m_baseEmployes;
+    Connexion *m_connexion = nullptr;
+    GestionEmployes *m_employes = nullptr;
+    StatistiquesEmployes *m_statsEmployes = nullptr;
+    Privileges *m_privileges = nullptr;
+
+    // Indices des pages du QStackedWidget principal « stackedWidget » du .ui
+    enum Page { PageLogin = 0, PageAccueil = 1, PageVisage = 2 };
+
+    // Pages de la zone de contenu (QStackedWidget « stackContenu » du .ui)
+    enum Contenu {
+        ContenuAccueil = 0, ContenuServices = 1, ContenuRDV = 2,
+        ContenuEmployes = 3, ContenuStatsEmployes = 4, ContenuPrivileges = 5,
+        ContenuAnimaux = 6
+    };
+
+    // Affiche une page du contenu et met en surbrillance le bouton du menu correspondant
+    void afficherContenu(int index);
+
+    // ----- Page « Gestion des rendez-vous » -----
+    void initialiserRdv();
+    void configurerTableau();
+    void ajouterChampsManquants(); // crée « Animal » et « ID employé » dans le formulaire s'ils n'existent pas
+    void chargerDepuisBase();      // remplit le tableau avec la table RENDEZ_VOUS
+    void remplirComboAnimaux();    // liste déroulante « Animal » depuis la table ANIMAL
+    void rafraichirRdv();          // relit les animaux et les rendez-vous depuis la base
+    QVariant idAnimalSaisi() const;
+    QVariant idEmployeSaisi() const;
+    static int idNumerique(const QString &texte);   // « RDV008 » -> 8
+    void remplirLigne(int row, const QStringList &valeurs);
+    void ajouterBoutonsAction(int row);
+    void modifierLigne(int row);   // charge la ligne dans le formulaire
+    void supprimerLigne(int row);
+    void nouveauFormulaire();      // formulaire vide, mode « Ajouter »
+    bool genererPdf(const QString &chemin);
+
+    // ----- Module Animal : interface et état d'affichage -----
+    void configurerPageAnimaux();
+    void ajusterColonnesAnimaux();   // largeurs confortables + répartition de l'espace libre
+    void nouveauFormulaireAnimal();
+    void remplirFormulaireAnimal(const Animal &a);
+    Animal lireFormulaireAnimal() const;
+    bool validerFormulaireAnimal(QString *erreur) const;
+    void definirModeAnimal(bool modification);
+    int idAnimalSelectionne() const;
+    void majBadgeAnimaux();
+    bool genererPdfAnimaux(const QString &chemin, const QVector<Animal> &lignes) const;
+    static QString formaterIdAnimal(int id);
+    QString reponseChatbotAnimal(const QString &question, int idMode) const;
+
+    QVector<Animal> m_vueAnimaux;
+    int m_idEnModification = -1;
+
+    RendezVous m_rdv;                 // accès à la base de données (toutes les requêtes SQL)
+    int m_ligneEnModification = -1;   // -1 = mode « Ajouter »
+    int m_colIdEmploye = -1;          // colonne « id employe »
+    int m_colIdAnimal  = -1;          // colonne « Id animal »
+    int m_colAnimal = -1;             // colonne « Animal » du tableau (-1 si absente)
+    int m_colAction = 7;              // colonne « Actions » (toujours la dernière)
+    QComboBox *m_comboAnimal = nullptr;
+    QLineEdit *m_editIdAnimal = nullptr;
+    QLineEdit *m_editIdEmploye = nullptr;
+    QCheckBox *m_checkEmail  = nullptr;
 };
 
+// ###########################################################################
+// ### MODULE SERVICE : vues (la zone Service du .cpp contient leur code) ####
+// ###########################################################################
 
 // ===========================================================================
 // VUES DU MODULE SERVICES : l'interface est entièrement définie dans gsmartpetcare.ui (Qt Designer).
@@ -122,11 +244,11 @@ private:
     void configurerColonnes();           // modes de redimensionnement des colonnes
     void remplirFiltreType();
     void majBoutons();
-    void ouvrirSaisie(const Service &r, const QVector<Service> &rdvs);
+    void ouvrirSaisie(const Service &r, const QVector<RendezVous> &rdvs);
     void fermerSaisie();
     void basculerSaisie(bool ouverte);
 
-    const Service *trouverAnimal(int id) const;
+    const Animal *trouverAnimal(int id) const;
     const Service *trouverRendu(int idRdv, int idService) const;
     const Service *trouverService(int id) const;
     int animalCourantId() const;
@@ -135,7 +257,7 @@ private:
     Ui::GSmartPetCare *ui;
     const QVector<Service> &m_services;
     QWidget *m_fenetre;
-    QVector<Service> m_animaux;                 // dernier résultat de la recherche (champs animal)
+    QVector<Animal> m_animaux;                  // dernier résultat de la recherche (classe Animal)
     QVector<Service> m_rendus;                  // dernier historique affiché (services rendus)
 
     QDialog *m_dialogue = nullptr;              // fenêtre centrée (fermée par la croix)
