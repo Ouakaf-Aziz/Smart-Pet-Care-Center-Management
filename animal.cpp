@@ -14,7 +14,7 @@ namespace {
 
 const QString kColonnes = QStringLiteral(
     "ID_ANIMAL, NOM_ANIMAL, ESPECE, SEXE, DATE_NAISSANCE, PHOTO, PROPRIETAIRE, "
-    "TEL_PROPRIETAIRE, EMAIL_PROPRIETAIRE, SUIVI_SANTE");
+    "TEL_PROPRIETAIRE, EMAIL_PROPRIETAIRE, SUIVI_SANTE, PRESENCE_CAGE");
 
 // Interface -> Oracle : CHAR(1)
 QString sexeVersOracle(QString sexe)
@@ -64,6 +64,7 @@ Animal Animal::depuisRequete(const QSqlQuery &q)
     a.telephone    = q.value(7).toString();
     a.email        = q.value(8).toString();
     a.suiviSante   = q.value(9).toString();
+    a.presence_cage = q.value(10).isNull() ? -1 : q.value(10).toInt();   // Smart Cage : 1 présent, 0 absent, -1 inconnu
     return a;
 }
 

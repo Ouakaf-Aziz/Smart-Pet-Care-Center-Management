@@ -1,4 +1,4 @@
-QT       += core gui widgets sql network
+QT       += core gui widgets sql network serialport
 CONFIG   += console
 CONFIG   += c++17
 
@@ -9,7 +9,8 @@ SOURCES += \
     gsmartpetcare.cpp \
     RendezVous.cpp \
     service.cpp \
-    animal.cpp
+    animal.cpp \
+    arduino.cpp
 
 HEADERS += \
     employe.h \
@@ -17,7 +18,8 @@ HEADERS += \
     gsmartpetcare.h \
     RendezVous.h \
     service.h \
-    animal.h
+    animal.h \
+    arduino.h
 
 FORMS += \
     gsmartpetcare.ui

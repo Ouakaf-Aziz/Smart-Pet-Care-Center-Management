@@ -14,6 +14,10 @@
 #include "service.h"
 #include "animal.h"
 #include "employe.h"
+#include "arduino.h"
+
+#include <QByteArray>
+#include <QTimer>
 
 QT_BEGIN_NAMESPACE
 namespace Ui { class GSmartPetCare; }
@@ -80,6 +84,11 @@ private slots:
     void onStatistiquesAnimaux();
     void onChatbotAnimal();
 
+    // =======================================================================
+    // === SMART CAGE (ARDUINO) ===============================================
+    void lireArduino();           // ZEINEB - INPUT  : Arduino -> Qt -> UPDATE Oracle
+    void envoyerEtatArduino();    // LINDA  - OUTPUT : SELECT Oracle -> Qt -> Arduino
+
 private:
     Ui::GSmartPetCare *ui;
     BaseEmployes m_baseEmployes;
@@ -136,6 +145,14 @@ private:
 
     QVector<Animal> m_vueAnimaux;
     int m_idEnModification = -1;
+
+    // ----- Smart Cage : animal id = 7 -----
+    Arduino *arduino = nullptr;
+    QTimer *timerarduino = nullptr;
+    QByteArray donneesarduino;
+    int idanimalcage = 7;
+    int dernieretat = -1;
+    void initialiserArduino();
 
     // (toutes les requêtes SQL des rendez-vous sont dans la classe RendezVous : méthodes statiques)
     int m_ligneEnModification = -1;   // -1 = mode « Ajouter »

@@ -26,6 +26,7 @@ public:
     QString telephone;
     QString email;
     QString suiviSante;          // « À jour » ou texte du suivi à faire
+    int presence_cage = -1;
 
     // ----- Dossier médical (fichier texte local dossiers_medicaux.txt, pas Oracle) -----
     QString antecedentsMedicaux, maladiesChroniques, allergies, traitementsEnCours;

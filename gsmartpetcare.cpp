@@ -64,6 +64,7 @@
 #include <QTableWidget>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QSqlQueryModel>
 #include <algorithm>
@@ -182,6 +183,7 @@ GSmartPetCare::GSmartPetCare(QWidget *parent)
     initialiserRdv();                    // MODULE RENDEZ-VOUS
     new GestionServices(ui, this, this); // MODULE SERVICE (+ historique et statistiques)
     configurerPageAnimaux();               // MODULE ANIMAL
+    initialiserArduino();                  // SMART CAGE (Arduino)
 
     // Navigation depuis le menu latéral (employés et animaux : interface seulement pour l'instant)
     afficherContenu(ContenuAccueil);
@@ -2055,7 +2057,7 @@ void GraphiqueService::paintEvent(QPaintEvent *)
 namespace {
 
 enum AnimalColonne { AnimalColId = 0, AnimalColNom, AnimalColEspece, AnimalColSexe, AnimalColNaissance, AnimalColProprietaire,
-               AnimalColTelephone, AnimalColSuivi, AnimalColActions, AnimalNbColonnes };
+               AnimalColTelephone, AnimalColSuivi, AnimalColPresence, AnimalColActions, AnimalNbColonnes };
 
 const QString kAJourAnimal = QString::fromUtf8("À jour");
 
@@ -2154,6 +2156,14 @@ void GSmartPetCare::configurerPageAnimaux()
     QHeaderView *h = t->horizontalHeader();
     // Colonnes larges et aérées : largeurs de base confortables (voir ajusterColonnesAnimaux),
     // barre de défilement horizontale si la fenêtre est trop étroite plutôt que des colonnes écrasées.
+    // Colonne « Présence » (Smart Cage) ajoutée avant « Actions »
+    {
+        const QTableWidgetItem *ancienne = t->horizontalHeaderItem(AnimalColPresence);
+        const QString texteActions = ancienne ? ancienne->text() : QStringLiteral("Actions");
+        t->setColumnCount(AnimalNbColonnes);
+        t->setHorizontalHeaderItem(AnimalColPresence, new QTableWidgetItem(QString::fromUtf8("Présence")));
+        t->setHorizontalHeaderItem(AnimalColActions, new QTableWidgetItem(texteActions));
+    }
     h->setMinimumSectionSize(70);
     h->setFixedHeight(48);
     h->setDefaultAlignment(Qt::AlignCenter);
@@ -2213,6 +2223,7 @@ void GSmartPetCare::ajusterColonnesAnimaux()
     largeur[AnimalColProprietaire] = 190;
     largeur[AnimalColTelephone]    = 160;
     largeur[AnimalColSuivi]        = 200;
+    largeur[AnimalColPresence]     = 140;
     largeur[AnimalColActions]      = 230;
 
     int total = 0;
@@ -2294,6 +2305,14 @@ void GSmartPetCare::rafraichirTableAnimaux()
             const bool aJour = a.suiviSante.compare(kAJourAnimal, Qt::CaseInsensitive) == 0;
             suivi->setForeground(aJour ? QColor("#0F766E") : QColor("#B45309"));
             t->setItem(r, AnimalColSuivi, suivi);
+
+            // Smart Cage : présence lue dans Oracle (colonne PRESENCE_CAGE)
+            QTableWidgetItem *presence = celluleAnimal(a.presence_cage == 1 ? QString::fromUtf8("Présent")
+                                                     : a.presence_cage == 0 ? QString::fromUtf8("Absent")
+                                                                            : QStringLiteral("-"));
+            if (a.presence_cage == 1)      presence->setForeground(QColor("#0F766E"));
+            else if (a.presence_cage == 0) presence->setForeground(QColor("#C0392B"));
+            t->setItem(r, AnimalColPresence, presence);
 
             // Boutons « Modifier » / « Supprimer » de la ligne
             auto *actions = new QWidget(t);
@@ -3093,4 +3112,123 @@ bool GSmartPetCare::genererPdfAnimaux(const QString &chemin, const QVector<Anima
 
     const QFileInfo info(chemin);
     return info.exists() && info.size() > 0;
+}
+
+
+// ===========================================================================
+// SMART CAGE — ARDUINO (animal id = 7)
+// ===========================================================================
+
+// ----- COMMUN : ouverture du port série + timer de l'OUTPUT -----
+void GSmartPetCare::initialiserArduino()
+{
+    arduino = new Arduino(this);
+
+    if (arduino->connecterArduino())
+    {
+        qDebug() << "Arduino connecte";
+
+        connect(arduino, &Arduino::donneesDisponibles,
+                this, &GSmartPetCare::lireArduino);
+
+        // L'Arduino redémarre à l'ouverture du port : on oublie l'ancien état
+        // pour que la commande soit renvoyée, et on attend 2 s avant le 1er envoi.
+        dernieretat = -1;
+
+        timerarduino = new QTimer(this);
+
+        connect(timerarduino, &QTimer::timeout,
+                this, &GSmartPetCare::envoyerEtatArduino);
+
+        QTimer::singleShot(2000, this, [this]() {
+            if (timerarduino)
+                timerarduino->start(1000);
+        });
+    }
+    else
+    {
+        qDebug() << "Erreur Arduino :" << arduino->erreurArduino();
+    }
+}
+
+// ----- ZEINEB — INPUT : Arduino -> Qt -> Oracle (UPDATE) -----
+void GSmartPetCare::lireArduino()
+{
+    donneesarduino += arduino->lireArduino();
+
+    while (donneesarduino.contains('\n'))
+    {
+        int position = donneesarduino.indexOf('\n');
+
+        QByteArray donnee = donneesarduino.left(position).trimmed();
+
+        donneesarduino.remove(0, position + 1);
+
+        if (donnee != "0" && donnee != "1")
+            continue;
+
+        int presence = donnee.toInt();
+
+        QSqlQuery query;
+
+        query.prepare(
+            "UPDATE animal SET presence_cage = :presence "
+            "WHERE id_animal = :id"
+        );
+
+        query.bindValue(":presence", presence);
+        query.bindValue(":id", idanimalcage);
+
+        if (query.exec())
+        {
+            qDebug() << "Presence enregistree :" << presence;
+
+            rafraichirTableAnimaux();
+        }
+        else
+        {
+            qDebug() << "Erreur SQL :" << query.lastError().text();
+        }
+    }
+}
+
+// ----- LINDA — OUTPUT : Oracle (SELECT) -> Qt -> Arduino -----
+void GSmartPetCare::envoyerEtatArduino()
+{
+    if (arduino == nullptr || !arduino->estConnecte())
+        return;
+
+    QSqlQuery query;
+
+    query.prepare(
+        "SELECT presence_cage FROM animal "
+        "WHERE id_animal = :id"
+    );
+
+    query.bindValue(":id", idanimalcage);
+
+    if (query.exec() && query.next())
+    {
+        if (query.value(0).isNull())
+            return;
+
+        int presence = query.value(0).toInt();
+
+        if (presence != 0 && presence != 1)
+            return;
+
+        if (presence != dernieretat)
+        {
+            if (arduino->ecrireArduino(QByteArray::number(presence)))
+            {
+                dernieretat = presence;
+
+                qDebug() << "Etat envoye a Arduino :" << presence;
+            }
+        }
+    }
+    else
+    {
+        qDebug() << "Erreur lecture SQL :" << query.lastError().text();
+    }
 }
