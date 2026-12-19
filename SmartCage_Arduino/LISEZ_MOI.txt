@@ -1,0 +1,6 @@
+SMART CAGE - ordre des operations
+1. SQL Developer : executer smartcage_oracle.sql (si la colonne presence_cage n'existe pas encore).
+2. Arduino IDE : ouvrir SmartCage/SmartCage.ino, carte Arduino Uno, bon port, Televerser.
+3. FERMER le Moniteur serie.
+4. Verifier le port dans arduino.cpp (ligne setPortName, "COM5" par defaut).
+5. Qt Creator : Executer qmake, puis compiler et lancer. Page Animaux -> colonne "Presence".
