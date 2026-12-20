@@ -10,10 +10,302 @@
 #include <QStringList>
 #include <QVariant>
 
-#include "RendezVous.h"
 #include "service.h"
-#include "animal.h"
-#include "employe.h"
+// ===== Connexion (employés lus dans Oracle) + widgets de graphiques =====
+#include <QColor>
+#include <QCryptographicHash>
+#include <QDate>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QImage>
+#include <QMap>
+#include <QObject>
+#include <QPair>
+#include <QRandomGenerator>
+#include <QRect>
+#include <QSqlQuery>
+#include <QSqlQueryModel>
+#include <QString>
+#include <QStringList>
+#include <QTimer>
+#include <QVector>
+#include <QWidget>
+#include <memory>
+
+// ============================================================================
+// donneesemployes
+// ============================================================================
+// Un employé de la clinique Pet Nova.
+struct Employe
+{
+    int     id = 0;
+    QString nom;
+    QString prenom;
+    QString email;
+    QString adresse;
+    QString telephone;
+    double  salaire = 0.0;
+    QDate   dateEmbauche;
+    QString statut;         // Actif ou Inactif
+    QString poste;          // détermine aussi le rôle / les privilèges
+    QString motDePasse;     // JAMAIS en clair : "sel$hachage" (voir Emp::hacher)
+
+};
+
+// Ce qu'un employé a le droit de faire, selon son poste.
+struct Droits
+{
+    bool ajouter       = false;
+    bool modifier      = false;
+    bool supprimer     = false;
+    bool voirSalaires  = false;
+    bool exporter      = false;
+    bool statistiques  = true;
+    bool gererPrivileges = false;   // réservé au Responsable RH, jamais modifiable
+};
+
+// Données en mémoire (aucune base de données : tout est perdu à la fermeture).
+struct BaseEmployes
+{
+    QVector<Employe> employes;
+    int prochainId = 1;
+
+    Employe *trouver(int id)
+    {
+        for (Employe &e : employes)
+            if (e.id == id)
+                return &e;
+        return nullptr;
+    }
+    const Employe *trouver(int id) const
+    {
+        for (const Employe &e : employes)
+            if (e.id == id)
+                return &e;
+        return nullptr;
+    }
+    const Employe *trouverParEmail(const QString &email) const
+    {
+        for (const Employe &e : employes)
+            if (e.email.compare(email.trimmed(), Qt::CaseInsensitive) == 0)
+                return &e;
+        return nullptr;
+    }
+    // Privilèges par rôle (= poste) modifiés depuis l'interface. Un poste absent de cette table
+    // garde ses droits par défaut (Emp::droitsParDefaut).
+
+    Droits droits(const QString &poste) const;                  // droits effectifs d'un poste
+
+    int nombreResponsablesRH() const
+    {
+        int n = 0;
+        for (const Employe &e : employes)
+            if (e.poste == QLatin1String("Responsable RH"))
+                ++n;
+        return n;
+    }
+};
+
+namespace Emp {
+
+inline QStringList postes()
+{
+    return { QStringLiteral("Responsable RH"), QStringLiteral("Comptable"),
+             QStringLiteral("Vétérinaire"),    QStringLiteral("Assistant vétérinaire"),
+             QStringLiteral("Réceptionniste"), QStringLiteral("Toiletteur") };
+}
+
+inline QStringList statuts()
+{
+    return { QStringLiteral("Actif"), QStringLiteral("Inactif") };
+}
+
+// Droits PAR DÉFAUT d'un rôle (= le poste de l'employé). Ils sont attribués automatiquement
+// selon le poste (personne ne les modifie : l'écran « Rôles et privilèges » est en consultation seule).
+inline Droits droitsParDefaut(const QString &poste)
+{
+    Droits d;
+    if (poste == QLatin1String("Responsable RH")) {        // accès total
+        d.ajouter = d.modifier = d.supprimer = true;
+        d.voirSalaires = d.exporter = d.statistiques = true;
+        d.gererPrivileges = true;
+    } else if (poste == QLatin1String("Comptable")) {      // lecture + salaires + exports
+        d.voirSalaires = d.exporter = d.statistiques = true;
+    } else {                                               // consultation seule, sans salaires
+        d.statistiques = true;
+    }
+    return d;
+}
+
+// Mot de passe : SHA-256 avec un sel aléatoire. Format stocké : "sel$hachage".
+inline QString hacherAvecSel(const QString &sel, const QString &mdp)
+{
+    return QString::fromLatin1(
+        QCryptographicHash::hash((sel + mdp).toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+inline QString hacher(const QString &mdp)
+{
+    const QString sel = QString::number(QRandomGenerator::global()->generate64(), 16);
+    return sel + QLatin1Char('$') + hacherAvecSel(sel, mdp);
+}
+
+inline bool verifier(const QString &mdp, const QString &stocke)
+{
+    const int i = stocke.indexOf(QLatin1Char('$'));
+    if (i <= 0)
+        return false;
+    return hacherAvecSel(stocke.left(i), mdp) == stocke.mid(i + 1);
+}
+
+} // namespace Emp
+
+// Les droits d'un employé sont déterminés automatiquement par son poste.
+inline Droits BaseEmployes::droits(const QString &poste) const
+{
+    return Emp::droitsParDefaut(poste);
+}
+
+
+// ============================================================================
+// employe
+// ============================================================================
+class EmployeSQL
+{
+public:
+    // Lecture seule des employés dans Oracle (utilisée par la page de connexion).
+    static QSqlQueryModel* afficher();
+};
+
+
+// ============================================================================
+// barchart
+// ============================================================================
+// Diagramme en barres : vertical (histogramme) ou horizontal.
+class BarChart : public QWidget
+{
+    Q_OBJECT
+public:
+    enum Orientation { Vertical, Horizontal };
+
+    explicit BarChart(QWidget *parent = nullptr);
+
+    // ex. { {"0 - 25", 3}, {"25 - 50", 4} }
+    void setData(const QVector<QPair<QString, double>> &data,
+                 Orientation orientation = Vertical,
+                 const QString &suffixeValeur = QString(),
+                 const QColor &couleur = QColor("#0F766E"));
+
+    QSize minimumSizeHint() const override;
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    QString formater(double v) const;
+
+    QVector<QPair<QString, double>> m_data;
+    Orientation m_orientation = Vertical;
+    QString m_suffixe;
+    QColor m_couleur;
+};
+
+
+// ============================================================================
+// donutchart
+// ============================================================================
+// Cercle (anneau) de statistiques avec le total au centre et une légende à droite.
+class DonutChart : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit DonutChart(QWidget *parent = nullptr);
+
+    // ex. { {"Consultation", 5}, {"Vaccination", 3} }
+    void setData(const QMap<QString, int> &data);
+    void clear();
+    void setUnite(const QString &unite);   // texte sous le total (par défaut « services », « employés » pour les employés)
+
+    QSize minimumSizeHint() const override;
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    QMap<QString, int> m_data;
+    QVector<QColor> m_colors;
+    QString m_unite = QStringLiteral("services");
+};
+
+
+// ============================================================================
+// linechart
+// ============================================================================
+// Courbe d'évolution (ex. recrutements par année d'embauche).
+class LineChart : public QWidget
+{
+    Q_OBJECT
+public:
+    explicit LineChart(QWidget *parent = nullptr);
+
+    // ex. { {"2019", 1}, {"2020", 2}, {"2021", 3} }
+    void setData(const QVector<QPair<QString, double>> &data,
+                 const QColor &couleur = QColor("#0F766E"));
+
+    QSize minimumSizeHint() const override;
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    QVector<QPair<QString, double>> m_data;
+    QColor m_couleur;
+};
+
+
+// ============================================================================
+// connexion
+// ============================================================================
+class QPushButton;
+class QWidget;
+namespace Ui { class GSmartPetCare; }
+
+// Page d'authentification (pageLogin de gsmartpetcare.ui).
+// Deux façons de se connecter, réservées aux employés de la liste (Oracle) au statut « Actif » :
+//  - identifiant (ID de l'employé, ou son email) + mot de passe ;
+// Émet connecte(id) quand l'employé est identifié, abandon() après 5 échecs.
+class Connexion : public QObject
+{
+    Q_OBJECT
+
+public:
+    Connexion(Ui::GSmartPetCare *ui, BaseEmployes &base, QWidget *fenetre);
+
+signals:
+    void connecte(int employeId);
+    void abandon();
+
+private slots:
+    void onConnecter();
+
+private:
+    void chargerEmployes();                                   // employés Oracle
+    const Employe *trouverEmploye(const QString &identifiant) const;
+    void afficherErreur(const QString &message);
+    void echec(const QString &message);                       // compte les essais ratés
+    void reussir(int employeId);
+
+    Ui::GSmartPetCare *ui;
+    QWidget *m_fenetre;
+    BaseEmployes &m_base;
+    int m_essais = 0;
+};
+
+
+// Charge les employés de démonstration dans la base (à appeler une fois au démarrage).
+void chargerEmployesDemo(BaseEmployes &base);
+// =======================================================================
+
 #include "arduino.h"          // AJOUT atelier Arduino
 
 QT_BEGIN_NAMESPACE
@@ -29,10 +321,11 @@ class QGraphicsOpacityEffect;
 class QPropertyAnimation;
 QT_END_NAMESPACE
 
-// Fenêtre principale : navigation entre les pages + modules intégrés.
-//   - MODULE RENDEZ-VOUS : CRUD intégré (requêtes SQL dans la classe RendezVous)
-//   - MODULE SERVICE     : CRUD intégré (requêtes SQL dans la classe Service ; vues en bas de ce fichier)
-//   - MODULE EMPLOYÉ : interface seulement
+// Fenêtre principale : navigation entre les pages + modules.
+//   - PAGE DE CONNEXION : mot de passe (classe Connexion, ci-dessus)
+//   - ARDUINO           : contrôle d'accès RFID (classe Arduino, arduino.h)
+//   - MODULE SERVICE    : gestion, historique, statistiques + rappels SMS (classes en bas de ce fichier)
+//   - Employés, Rendez-vous, Animaux : interface seulement (aucun code métier)
 class GSmartPetCare : public QMainWindow
 {
     Q_OBJECT
@@ -41,56 +334,12 @@ public:
     explicit GSmartPetCare(QWidget *parent = nullptr);
     ~GSmartPetCare();
 
-protected:
-    void resizeEvent(QResizeEvent *event) override;   // réajuste les colonnes du tableau Animaux
-
 private slots:
-    // =======================================================================
-    // === SLOTS GÉNÉRAUX (NAVIGATION ENTRE PAGES) ===========================
-    // =======================================================================
-    // (la navigation est programmée dans le constructeur et dans afficherContenu)
-
-    // =======================================================================
-    // === MODULE RENDEZ-VOUS ================================================
-    // =======================================================================
-    // ----- Page « Gestion des rendez-vous » -----
-    void enregistrerRdv();        // bouton « Enregistrer » / « Mettre à jour »
-    void annulerRdv();            // bouton « Annuler » : abandonne la saisie ou la modification
-    void afficherStatistiques();  // bouton « Statistiques »
-    void exporterPdf();           // bouton « Exporter PDF »
-
-    // =======================================================================
-    // === MODULE SERVICE ====================================================
-    // =======================================================================
-    // Les slots du module Service sont dans les classes de vues GestionServices,
-    // HistoriqueServices et StatistiquesServices (fin de ce fichier).
-
-    // =======================================================================
-    // === MODULE EMPLOYÉ =====================================================
-    void onConnecte(int employeId);
-    void afficherStatistiquesEmployes(bool voirSalaires);
-    void afficherPrivileges();
-
-    // =======================================================================
-    // === MODULE ANIMAL ======================================================
-    void onEnregistrerAnimal();
-    void onSupprimerAnimal(int id);
-    void onModifierAnimal(int id);
-    void onAnnulerAnimal();
-    void onChoisirPhotoAnimal();
-    void onSelectionAnimalChangee();
-    void rafraichirTableAnimaux();
-    void onExporterPdfAnimaux();
-    void onDossierMedicalAnimal();
-    void onStatistiquesAnimaux();
-    void onChatbotAnimal();
-
-    // =======================================================================
-    // === ARDUINO : CONTROLE D'ACCES RFID ===================================
+    void onConnecte(int employeId);      // l'employé vient de se connecter
 
 private:
     Ui::GSmartPetCare *ui;
-    Arduino A;             // AJOUT : objet Arduino (atelier)
+    Arduino A;             // objet Arduino (atelier)
 
     // Petite notification (toast) affichee dans la fenetre puis masquee automatiquement
     void afficherNotification(const QString &texte, bool succes);
@@ -98,11 +347,9 @@ private:
     QTimer *m_toastTimer = nullptr;
     QGraphicsOpacityEffect *m_toastEffet = nullptr;
     QPropertyAnimation *m_toastAnim = nullptr;
-    BaseEmployes m_baseEmployes;
+
+    BaseEmployes m_baseEmployes;         // employés utilisés par la page de connexion
     Connexion *m_connexion = nullptr;
-    GestionEmployes *m_employes = nullptr;
-    StatistiquesEmployes *m_statsEmployes = nullptr;
-    Privileges *m_privileges = nullptr;
 
     // Indices des pages du QStackedWidget principal « stackedWidget » du .ui
     enum Page { PageLogin = 0, PageAccueil = 1, PageVisage = 2 };
@@ -116,51 +363,6 @@ private:
 
     // Affiche une page du contenu et met en surbrillance le bouton du menu correspondant
     void afficherContenu(int index);
-
-    // ----- Page « Gestion des rendez-vous » -----
-    void initialiserRdv();
-    void configurerTableau();
-    void ajouterChampsManquants(); // crée « Animal » et « ID employé » dans le formulaire s'ils n'existent pas
-    void chargerDepuisBase();      // remplit le tableau avec la table RENDEZ_VOUS
-    void remplirComboAnimaux();    // liste déroulante « Animal » depuis la table ANIMAL
-    void rafraichirRdv();          // relit les animaux et les rendez-vous depuis la base
-    QVariant idAnimalSaisi() const;
-    QVariant idEmployeSaisi() const;
-    static int idNumerique(const QString &texte);   // « RDV008 » -> 8
-    void remplirLigne(int row, const QStringList &valeurs);
-    void ajouterBoutonsAction(int row);
-    void modifierLigne(int row);   // charge la ligne dans le formulaire
-    void supprimerLigne(int row);
-    void nouveauFormulaire();      // formulaire vide, mode « Ajouter »
-    bool genererPdf(const QString &chemin);
-
-    // ----- Module Animal : interface et état d'affichage -----
-    void configurerPageAnimaux();
-    void ajusterColonnesAnimaux();   // largeurs confortables + répartition de l'espace libre
-    void nouveauFormulaireAnimal();
-    void remplirFormulaireAnimal(const Animal &a);
-    Animal lireFormulaireAnimal() const;
-    bool validerFormulaireAnimal(QString *erreur) const;
-    void definirModeAnimal(bool modification);
-    int idAnimalSelectionne() const;
-    void majBadgeAnimaux();
-    bool genererPdfAnimaux(const QString &chemin, const QVector<Animal> &lignes) const;
-    static QString formaterIdAnimal(int id);
-    QString reponseChatbotAnimal(const QString &question, int idMode) const;
-
-    QVector<Animal> m_vueAnimaux;
-    int m_idEnModification = -1;
-
-    RendezVous m_rdv;                 // accès à la base de données (toutes les requêtes SQL)
-    int m_ligneEnModification = -1;   // -1 = mode « Ajouter »
-    int m_colIdEmploye = -1;          // colonne « id employe »
-    int m_colIdAnimal  = -1;          // colonne « Id animal »
-    int m_colAnimal = -1;             // colonne « Animal » du tableau (-1 si absente)
-    int m_colAction = 7;              // colonne « Actions » (toujours la dernière)
-    QComboBox *m_comboAnimal = nullptr;
-    QLineEdit *m_editIdAnimal = nullptr;
-    QLineEdit *m_editIdEmploye = nullptr;
-    QCheckBox *m_checkEmail  = nullptr;
 };
 
 // ###########################################################################

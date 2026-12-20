@@ -5062,19 +5062,19 @@ QPushButton:hover { background-color: #E8F5F3; }
   <customwidget>
    <class>DonutChart</class>
    <extends>QWidget</extends>
-   <header>employe.h</header>
+   <header>gsmartpetcare.h</header>
    <container>1</container>
   </customwidget>
   <customwidget>
    <class>BarChart</class>
    <extends>QWidget</extends>
-   <header>employe.h</header>
+   <header>gsmartpetcare.h</header>
    <container>1</container>
   </customwidget>
   <customwidget>
    <class>LineChart</class>
    <extends>QWidget</extends>
-   <header>employe.h</header>
+   <header>gsmartpetcare.h</header>
    <container>1</container>
   </customwidget>
   <customwidget>

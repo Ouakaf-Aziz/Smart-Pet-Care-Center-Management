@@ -4,7 +4,6 @@
 #include <QMainWindow>
 #include <QStatusBar>
 #include <QMessageBox>
-#include <QTimer>
 
 Arduino::Arduino(QObject *parent) : QObject(parent)
 {
@@ -106,7 +105,6 @@ void Arduino::afficher(QMessageBox::Icon icone, const QString &statut,
     boite->setAttribute(Qt::WA_DeleteOnClose);
     boite->setWindowModality(Qt::NonModal);
     boite->show();
-    QTimer::singleShot(4000, boite, &QMessageBox::close);
 }
 
 // ============================================================================
@@ -131,7 +129,7 @@ void Arduino::update_label()
 
         // Chercher l'ID dans la table EMPLOYE (on recupere aussi le statut)
         QSqlQuery query;
-        query.prepare("SELECT NOM, PRENOM, STATUT FROM EMPLOYE WHERE ID_EMPLOYE = :id");
+        query.prepare("SELECT NOM, PRENOM, STATUT FROM EMPLOYE WHERE ID_EMPLOYR = :id");
         query.bindValue(":id", id);
 
         const bool requeteOk = (id > 0) && query.exec();

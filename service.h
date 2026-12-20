@@ -15,9 +15,45 @@
 #include <QVector>
 #include <QVariantMap>
 
-#include "RendezVous.h"
 
 // ---------------------------------------------------------------------------
+// Classes d'appui du module Service (lecture seule dans Oracle).
+// Les tables ANIMAL et RENDEZ_VOUS se modifient directement dans la base :
+// ici on ne fait que les LIRE pour l'historique des services rendus.
+// ---------------------------------------------------------------------------
+class Animal
+{
+public:
+    int     id = 0;
+    QString nom;
+    QString espece;
+    QString proprietaire;
+
+    // Recherche par nom, espèce ou propriétaire (contient, insensible à la casse), triée par nom.
+    static QVector<Animal> rechercherParTexte(const QString &recherche);
+    // Nombre, total facturé et date du dernier service d'un animal (COUNT, SUM, MAX en SQL)
+    static QVariantMap statistiquesServices(int idAnimal);
+};
+
+class RendezVous
+{
+public:
+    int     getIdRdv() const { return idRdv; }
+    QDate   getDateRdv() const { return dateRdv; }
+    QString getTypeRdv() const { return typeRdv; }
+    void    setIdRdv(int i) { idRdv = i; }
+    void    setDateRdv(const QDate &d) { dateRdv = d; }
+    void    setTypeRdv(const QString &t) { typeRdv = t; }
+
+    // Rendez-vous d'un animal (le plus récent d'abord)
+    static QVector<RendezVous> rendezVousAnimal(int idAnimal);
+
+private:
+    int     idRdv = 0;
+    QDate   dateRdv;
+    QString typeRdv;
+};
+
 class QSettings;
 
 // MODELE : classe purement C++ liée à l'entité Service (table SERVICE).

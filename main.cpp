@@ -45,8 +45,6 @@ int main(int argc, char *argv[])
         qputenv("QT_QPA_PLATFORM", "windows:darkmode=0");
 #endif
 
-    // Dossier de données de l'application (visages.json du module employés : empreintes de visage).
-    // Mêmes noms que l'ancienne application « GestionEmployes » : les visages déjà enregistrés sont conservés.
     QCoreApplication::setOrganizationName("PetNova");
     QCoreApplication::setApplicationName("GestionEmployes");
 
