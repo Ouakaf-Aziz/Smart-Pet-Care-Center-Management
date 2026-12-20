@@ -6,15 +6,32 @@
 #include <QSettings>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QSqlRecord>
 #include <QStandardPaths>
 #include <QVariant>
 #include <QVariantMap>
 
 namespace {
 
-const QString kColonnes = QStringLiteral(
-    "ID_ANIMAL, NOM_ANIMAL, ESPECE, SEXE, DATE_NAISSANCE, PHOTO, PROPRIETAIRE, "
-    "TEL_PROPRIETAIRE, EMAIL_PROPRIETAIRE, SUIVI_SANTE");
+// Colonnes lues dans ANIMAL. PRESENCE_CAGE (Smart Cage) n'est ajoutée que si elle existe
+// dans la base : la table ANIMAL du schema MONUSER ne la contient pas par defaut
+// (voir SmartCage_Arduino/smartcage_oracle.sql pour l'ajouter).
+QString colonnes()
+{
+    static int presenceCage = -1;   // -1 : pas encore verifie
+    if (presenceCage < 0) {
+        QSqlQuery q;
+        if (q.exec("SELECT COUNT(*) FROM USER_TAB_COLUMNS WHERE TABLE_NAME = 'ANIMAL' "
+                   "AND COLUMN_NAME = 'PRESENCE_CAGE'") && q.next())
+            presenceCage = q.value(0).toInt() > 0 ? 1 : 0;
+    }
+    QString c = QStringLiteral(
+        "ID_ANIMAL, NOM_ANIMAL, ESPECE, SEXE, DATE_NAISSANCE, PHOTO, PROPRIETAIRE, "
+        "TEL_PROPRIETAIRE, EMAIL_PROPRIETAIRE, SUIVI_SANTE");
+    if (presenceCage == 1)
+        c += QStringLiteral(", PRESENCE_CAGE");
+    return c;
+}
 
 // Interface -> Oracle : CHAR(1)
 QString sexeVersOracle(QString sexe)
@@ -50,7 +67,7 @@ QString cheminDossiersMedicaux()
 
 } // namespace
 
-// Construit un Animal à partir de la ligne courante d'une requête SELECT kColonnes.
+// Construit un Animal à partir de la ligne courante d'une requête SELECT colonnes().
 Animal Animal::depuisRequete(const QSqlQuery &q)
 {
     Animal a;
@@ -64,6 +81,7 @@ Animal Animal::depuisRequete(const QSqlQuery &q)
     a.telephone    = q.value(7).toString();
     a.email        = q.value(8).toString();
     a.suiviSante   = q.value(9).toString();
+    a.presence_cage = (!q.record().contains("PRESENCE_CAGE") || q.value(10).isNull()) ? -1 : q.value(10).toInt();   // Smart Cage : 1 présent, 0 absent, -1 inconnu
     return a;
 }
 
@@ -199,7 +217,7 @@ bool Animal::afficher(QVector<Animal> &liste, QString *erreur)
 {
     liste.clear();
     QSqlQuery query;
-    if (!query.exec(QString("SELECT %1 FROM ANIMAL ORDER BY ID_ANIMAL").arg(kColonnes))) {
+    if (!query.exec(QString("SELECT %1 FROM ANIMAL ORDER BY ID_ANIMAL").arg(colonnes()))) {
         remplirErreur(erreur, query.lastError().text());
         return false;
     }
@@ -217,7 +235,7 @@ bool Animal::rechercher(QVector<Animal> &liste, const QString &texte,
                         const QString &espece, int tri, QString *erreur)
 {
     liste.clear();
-    QString sql = QString("SELECT %1 FROM ANIMAL WHERE 1=1").arg(kColonnes);
+    QString sql = QString("SELECT %1 FROM ANIMAL WHERE 1=1").arg(colonnes());
     if (!espece.trimmed().isEmpty())
         sql += " AND UPPER(ESPECE) = UPPER(:espece)";
     if (!texte.trimmed().isEmpty())
@@ -327,7 +345,7 @@ QVariantMap Animal::statistiquesServices(int idAnimal)
 bool Animal::obtenir(int id, Animal &animal, QString *erreur)
 {
     QSqlQuery q;
-    q.prepare(QString("SELECT %1 FROM ANIMAL WHERE ID_ANIMAL = :id").arg(kColonnes));
+    q.prepare(QString("SELECT %1 FROM ANIMAL WHERE ID_ANIMAL = :id").arg(colonnes()));
     q.bindValue(":id", id);
     if (!q.exec()) {
         remplirErreur(erreur, q.lastError().text());

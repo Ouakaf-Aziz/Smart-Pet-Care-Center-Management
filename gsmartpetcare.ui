@@ -2650,13 +2650,23 @@ QLineEdit:focus {
                        </widget>
                       </item>
                       <item row="7" column="1">
-                       <widget class="QLineEdit" name="lineEditSalleRdv">
+                       <widget class="QComboBox" name="comboBoxSalleRdv">
                         <property name="minimumSize">
                          <size>
                           <width>0</width>
                           <height>34</height>
                          </size>
                         </property>
+                        <item>
+                         <property name="text">
+                          <string>1</string>
+                         </property>
+                        </item>
+                        <item>
+                         <property name="text">
+                          <string>2</string>
+                         </property>
+                        </item>
                        </widget>
                       </item>
                       <item row="5" column="1">

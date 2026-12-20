@@ -3,6 +3,13 @@
 #include "employe.h"
 
 #include "animal.h"
+#include <QSqlQuery>
+#include <QSqlError>
+#include <QStatusBar>
+#include <QTimer>
+#include <QGraphicsOpacityEffect>
+#include <QPropertyAnimation>
+#include <QDebug>
 #include <QColor>
 #include <QDoubleSpinBox>
 #include <QFontMetrics>
@@ -13,8 +20,6 @@
 #include <utility>
 
 #include <QCheckBox>
-#include <QCompleter>
-#include <QIntValidator>
 #include <QComboBox>
 #include <QDate>
 #include <QGraphicsDropShadowEffect>
@@ -72,10 +77,8 @@
 namespace {
 
 // Colonnes de données (la colonne « Animal » éventuelle et « Actions » sont gérées dynamiquement)
-// Ordre des colonnes du tableau (les en-têtes sont créés dans configurerTableau()) :
-// Id, Priorité, Durée, Type, Salle, Heure, Date, Animal, Id animal, Employé, Id employé, Actions
-enum Colonne { ColId, ColPriorite, ColDuree, ColType, ColSalle, ColHeure, ColDate,
-               ColAnimal, ColIdAnimal, ColEmploye, ColIdEmploye, ColAction, NbColonnes };
+// Ordre = celui des en-têtes du tableau du .ui : Id, Priorité, Durée, Type, Salle, Heure, Date, Actions
+enum Colonne { ColId, ColPriorite, ColDuree, ColType, ColSalle, ColHeure, ColDate };
 
 const int RoleIdAnimal  = Qt::UserRole + 1;   // ID_ANIMAL mémorisé dans la cellule « Id »
 const int RoleIdEmploye = Qt::UserRole + 2;   // ID_EMPLOYE mémorisé dans la cellule « Id »
@@ -114,12 +117,6 @@ QString etiquetteDe(QWidget *w)
     return texte;
 }
 
-// ID de rendez-vous affiché sans préfixe : 1 -> « 01 », 12 -> « 12 »
-QString formaterId(int id)
-{
-    return QString("%1").arg(id, 2, 10, QChar('0'));
-}
-
 void selectionnerCombo(QComboBox *combo, const QString &texte)
 {
     for (int i = 0; i < combo->count(); ++i) {
@@ -141,6 +138,22 @@ GSmartPetCare::GSmartPetCare(QWidget *parent)
 {
     ui->setupUi(this);
     setWindowIcon(QIcon(":/images/icone.png"));
+
+    // ===== AJOUT (atelier Arduino) : connexion a l'Arduino =====
+    int ret = A.connect_arduino();   // lancer la connexion a arduino
+    switch (ret) {
+    case (0): qDebug() << "arduino is available and connected to : RFID/Cage ="
+                       << A.getarduino_port_name(Arduino::Rfid) << A.getarduino_port_name(Arduino::Cage);
+        break;
+    case (1): qDebug() << "arduino is available but not connected to :" << A.getarduino_port_name();
+        break;
+    case (-1): qDebug() << "arduino is not available";
+    }
+    // Arduino::update_label() fait tout (lecture carte, SQL, affichage) : on lui donne seulement la fenetre
+    A.setFenetre(this);
+    // SMART CAGE : tout le scenario est dans la classe Arduino ; la fenetre rafraichit seulement la table des animaux
+    connect(&A, &Arduino::presenceCageMiseAJour, this, &GSmartPetCare::rafraichirTableAnimaux);
+    // ===========================================================
     resize(1366, 800);
 
     // Ombre légère sous la carte de connexion
@@ -273,11 +286,6 @@ void GSmartPetCare::initialiserRdv()
     connect(ui->pushButtonAnnulerRdv,      &QPushButton::clicked, this, &GSmartPetCare::annulerRdv);
     connect(ui->pushButtonStatistiquesRdv, &QPushButton::clicked, this, &GSmartPetCare::afficherStatistiques);
     connect(ui->pushButtonExporterPdfRdv,  &QPushButton::clicked, this, &GSmartPetCare::exporterPdf);
-    connect(ui->pushButtonConfirmerRdv,    &QPushButton::clicked, this, [this]() { RendezVous::confirmerRdv(ui->pageRDV); });
-    connect(ui->pushButtonCalendrierRdv,   &QPushButton::clicked, this, [this]() {
-        RendezVous::calendrierIntelligent(ui->pageRDV);
-        chargerDepuisBase();         // « Résoudre ce conflit » peut avoir modifié des rendez-vous
-    });
 
     m_checkEmail = ui->pageRDV->findChild<QCheckBox *>("checkBoxEmailRdv");   // facultatif
 
@@ -291,11 +299,6 @@ void GSmartPetCare::initialiserRdv()
     // Champs « ID ANIMAL » et « ID EMPLOYÉ » : retrouvés par leur nom (lineEditIdAnimalRdv,
     // lineEditIdEmployeRdv...) ou, à défaut, par l'étiquette placée juste au-dessus.
     m_editIdAnimal  = ui->pageRDV->findChild<QLineEdit *>("lineEditIdAnimalRdv");
-    m_comboEmploye = ui->pageRDV->findChild<QComboBox *>("comboBoxEmployeRdv");
-    if (!m_comboEmploye) {
-        for (QComboBox *cb : ui->pageRDV->findChildren<QComboBox *>())
-            if (cb->objectName().contains("employ", Qt::CaseInsensitive)) { m_comboEmploye = cb; break; }
-    }
     m_editIdEmploye = ui->pageRDV->findChild<QLineEdit *>("lineEditIdEmployeRdv");
     for (QLineEdit *le : ui->pageRDV->findChildren<QLineEdit *>()) {
         const QString n = le->objectName();
@@ -303,8 +306,11 @@ void GSmartPetCare::initialiserRdv()
             || n.contains("recherche", Qt::CaseInsensitive) || n.startsWith("qt_"))
             continue;
         const QString et = etiquetteDe(le);
+        const bool estEmploye = n.contains("employ", Qt::CaseInsensitive)
+                                || n.contains("idemp", Qt::CaseInsensitive) || et.contains("EMPLOY");
         const bool estAnimal  = n.contains("animal", Qt::CaseInsensitive) || et.contains("ANIMAL");
-        if (estAnimal && !m_editIdAnimal) m_editIdAnimal = le;
+        if (estEmploye && !m_editIdEmploye)      m_editIdEmploye = le;
+        else if (estAnimal && !m_editIdAnimal)   m_editIdAnimal = le;
     }
     ajouterChampsManquants();     // crée « Animal » / « ID employé » si votre .ui ne les contient pas
     if (m_comboAnimal && m_editIdAnimal) {
@@ -314,51 +320,17 @@ void GSmartPetCare::initialiserRdv()
         });
     }
 
-    // Les ID ne sont pas modifiables : ils sont remplis automatiquement
+    // L'ID du rendez-vous est géré automatiquement : jamais modifiable à la main
     ui->lineEditIdRdv->setReadOnly(true);
-    ui->lineEditIdRdv->setPlaceholderText("Automatique");
-    if (m_editIdAnimal) {
-        m_editIdAnimal->setReadOnly(true);
-        m_editIdAnimal->setPlaceholderText("Automatique");
-    }
-    if (m_editIdEmploye) {
-        m_editIdEmploye->setReadOnly(true);
-        m_editIdEmploye->setPlaceholderText("Automatique");
-    }
-
-    // Salle : uniquement un nombre positif (1 à 999), impossible de saisir un signe « - »
-    ui->lineEditSalleRdv->setValidator(new QIntValidator(1, 999, this));
-    ui->lineEditSalleRdv->setPlaceholderText("ex. 1");
-
-    // Choisir un employé dans la liste remplit automatiquement « ID EMPLOYÉ » (depuis la base)
-    if (m_comboEmploye && m_editIdEmploye) {
-        connect(m_comboEmploye, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
-            const QVariant id = m_comboEmploye->currentData();
-            m_editIdEmploye->setText(id.isValid() ? id.toString() : QString());
-        });
-    }
-
-    // Recherche par nom d'animal + tri : le tableau est reconstruit à chaque changement
-    ui->lineEditRechercheRdv->setPlaceholderText(QString::fromUtf8("Rechercher par nom d'animal..."));
-    ui->comboBoxTriRdv->clear();
-    ui->comboBoxTriRdv->addItems({
-        QString::fromUtf8("Trier par : Date"),
-        QString::fromUtf8("Trier par : Heure"),
-        QString::fromUtf8("Trier par : Animal (A-Z)"),
-        QString::fromUtf8("Trier par : Priorité"),
-        QString::fromUtf8("Trier par : Durée") });
-    auto filtrer = [this]() {
-        if (m_ligneEnModification >= 0)
-            nouveauFormulaire();      // les lignes changent de place : on abandonne la modification en cours
-        chargerDepuisBase();
-    };
-    connect(ui->lineEditRechercheRdv, &QLineEdit::textChanged, this, filtrer);
-    connect(ui->comboBoxTriRdv, QOverload<int>::of(&QComboBox::currentIndexChanged), this, filtrer);
+    ui->lineEditIdRdv->setFocusPolicy(Qt::NoFocus);
+    ui->lineEditIdRdv->setPlaceholderText(QString());
 
     configurerTableau();
+    // Un clic sur une ligne charge tout le rendez-vous dans le formulaire (mode « Modifier »)
+    connect(ui->tableWidgetRdv, &QTableWidget::cellClicked, this, [this](int row, int) {
+        modifierLigne(row);
+    });
     remplirComboAnimaux();
-    remplirComboEmployes();
-    remplirCompletionSalles();
     chargerDepuisBase();              // les rendez-vous viennent de la base, plus du code
     nouveauFormulaire();              // le panneau de droite démarre en mode « Ajouter »
 }
@@ -369,7 +341,7 @@ void GSmartPetCare::initialiserRdv()
 // ---------------------------------------------------------------------------
 void GSmartPetCare::ajouterChampsManquants()
 {
-    if (m_comboAnimal && m_comboEmploye && m_editIdEmploye)
+    if (m_comboAnimal && m_editIdEmploye)
         return;
 
     // Grille du formulaire = celle qui contient le champ « ID RDV »
@@ -410,41 +382,21 @@ void GSmartPetCare::ajouterChampsManquants()
         g->addWidget(m_comboAnimal, base + 1, 0, 1, 2);
     }
 
-    if (!m_comboEmploye) {
-        const int row = g->rowCount();
-        auto *lbl = new QLabel(QString::fromUtf8("EMPLOYÉ"), parent);
-        lbl->setObjectName("labelChampEmployeRdv");
-        lbl->setStyleSheet(styleLabel);
-
-        m_comboEmploye = new QComboBox(parent);
-        m_comboEmploye->setObjectName("comboBoxEmployeRdv");
-        m_comboEmploye->setMinimumHeight(34);
-
-        g->addWidget(lbl, row, 0, 1, 2);
-        g->addWidget(m_comboEmploye, row + 1, 0, 1, 2);
-    }
-
-    // « ID EMPLOYÉ » : champ texte placé juste sous la liste « Employé »
-    // (rempli automatiquement quand on choisit un employé, comme « ID ANIMAL »)
     if (!m_editIdEmploye) {
         const int row = g->rowCount();
         auto *lbl = new QLabel(QString::fromUtf8("ID EMPLOYÉ"), parent);
-        lbl->setObjectName("labelChampIdEmployeRdv");
+        lbl->setObjectName("labelChampEmployeRdv");
         lbl->setStyleSheet(styleLabel);
 
         m_editIdEmploye = new QLineEdit(parent);
         m_editIdEmploye->setObjectName("lineEditIdEmployeRdv");
         m_editIdEmploye->setMinimumHeight(34);
-        m_editIdEmploye->setPlaceholderText("ex. 3");
+        m_editIdEmploye->setPlaceholderText("ex. 12");
 
         g->addWidget(lbl, row, 0, 1, 2);
         g->addWidget(m_editIdEmploye, row + 1, 0, 1, 2);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Vérification de l'e-mail du propriétaire (métier avancé)
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // Tableau
@@ -453,14 +405,30 @@ void GSmartPetCare::configurerTableau()
 {
     QTableWidget *t = ui->tableWidgetRdv;
 
-    // Colonnes et en-têtes définis ici : l'ordre ne dépend plus du .ui
-    t->setColumnCount(NbColonnes);
-    t->setHorizontalHeaderLabels({
-        "Id", QString::fromUtf8("Priorité"), QString::fromUtf8("Durée"), "Type", "Salle",
-        "Heure", "Date", "Animal", "Id animal", QString::fromUtf8("Employé"),
-        QString::fromUtf8("Id employé"), "Actions" });
-    m_colAnimal = ColAnimal;
-    m_colAction = ColAction;
+    // Colonnes repérées par leur en-tête ; « Actions » est la dernière.
+    auto trouverCol = [t](const QString &motif) {
+        for (int i = 0; i < t->columnCount(); ++i) {
+            QTableWidgetItem *hi = t->horizontalHeaderItem(i);
+            if (!hi) continue;
+            const QString ht = hi->text().trimmed().toLower();
+            if (ht == motif || (motif == "id employe" && ht.startsWith("id employ"))) return i;
+        }
+        return -1;
+    };
+    // Si votre .ui n'a pas ces colonnes, on les crée juste avant « Actions »
+    auto assurerCol = [t, trouverCol](const QString &titre) {
+        int c = trouverCol(titre.toLower());
+        if (c < 0) {
+            c = t->columnCount() - 1;                 // position de « Actions »
+            t->insertColumn(c);
+            t->setHorizontalHeaderItem(c, new QTableWidgetItem(titre));
+        }
+        return c;
+    };
+    m_colAnimal    = assurerCol("Animal");
+    m_colIdEmploye = assurerCol("id employe");
+    m_colIdAnimal  = assurerCol("Id animal");
+    m_colAction    = t->columnCount() - 1;
 
     QHeaderView *h = t->horizontalHeader();
     h->setMinimumSectionSize(40);
@@ -475,11 +443,10 @@ void GSmartPetCare::configurerTableau()
     h->setSectionResizeMode(ColSalle,    QHeaderView::Fixed);    h->resizeSection(ColSalle, 60);
     h->setSectionResizeMode(ColHeure,    QHeaderView::Fixed);    h->resizeSection(ColHeure, 54);
     h->setSectionResizeMode(ColDate,     QHeaderView::Fixed);    h->resizeSection(ColDate, 95);
-    h->setSectionResizeMode(ColAnimal,    QHeaderView::Fixed);   h->resizeSection(ColAnimal, 95);
-    h->setSectionResizeMode(ColIdAnimal,  QHeaderView::Fixed);   h->resizeSection(ColIdAnimal, 80);
-    h->setSectionResizeMode(ColEmploye,   QHeaderView::Fixed);   h->resizeSection(ColEmploye, 120);
-    h->setSectionResizeMode(ColIdEmploye, QHeaderView::Fixed);   h->resizeSection(ColIdEmploye, 90);
-    h->setSectionResizeMode(ColAction,    QHeaderView::Fixed);   h->resizeSection(ColAction, 172);
+    h->setSectionResizeMode(m_colAnimal,    QHeaderView::Fixed);  h->resizeSection(m_colAnimal, 100);
+    h->setSectionResizeMode(m_colIdEmploye, QHeaderView::Fixed);  h->resizeSection(m_colIdEmploye, 100);
+    h->setSectionResizeMode(m_colIdAnimal,  QHeaderView::Fixed);  h->resizeSection(m_colIdAnimal, 92);
+    h->setSectionResizeMode(m_colAction, QHeaderView::Fixed);    h->resizeSection(m_colAction, 172);
 }
 
 void GSmartPetCare::remplirLigne(int row, const QStringList &valeurs)
@@ -513,28 +480,11 @@ void GSmartPetCare::remplirComboAnimaux()
     m_comboAnimal->blockSignals(true);
     m_comboAnimal->clear();
     m_comboAnimal->addItem(QString::fromUtf8("— Choisir un animal —"), QVariant());
-    for (const auto &a : RendezVous::listerAnimaux())
+    for (const auto &a : m_rdv.listerAnimaux())
         m_comboAnimal->addItem(a.second, a.first);
     const int i = m_comboAnimal->findData(courant);
     m_comboAnimal->setCurrentIndex(i >= 0 ? i : 0);
     m_comboAnimal->blockSignals(false);
-}
-
-// Liste déroulante des employés (table EMPLOYE)
-void GSmartPetCare::remplirComboEmployes()
-{
-    if (!m_comboEmploye)
-        return;
-
-    const QVariant courant = m_comboEmploye->currentData();
-    m_comboEmploye->blockSignals(true);
-    m_comboEmploye->clear();
-    m_comboEmploye->addItem(QString::fromUtf8("— Choisir un employé —"), QVariant());
-    for (const auto &e : RendezVous::listerEmployes())
-        m_comboEmploye->addItem(e.second, e.first);
-    const int i = m_comboEmploye->findData(courant);
-    m_comboEmploye->setCurrentIndex(i >= 0 ? i : 0);
-    m_comboEmploye->blockSignals(false);
 }
 
 // ID_ANIMAL choisi dans le formulaire (liste déroulante, sinon champ « ID ANIMAL »), nul si aucun
@@ -549,11 +499,9 @@ QVariant GSmartPetCare::idAnimalSaisi() const
     return QVariant();
 }
 
-// ID_EMPLOYEE saisi dans le formulaire (nul si vide ou invalide)
+// ID_EMPLOYE saisi dans le formulaire (nul si vide ou invalide)
 QVariant GSmartPetCare::idEmployeSaisi() const
 {
-    if (m_comboEmploye && m_comboEmploye->currentData().isValid())
-        return m_comboEmploye->currentData().toInt();
     if (m_editIdEmploye) {
         const int id = idNumerique(m_editIdEmploye->text());
         if (id > 0) return id;
@@ -561,28 +509,9 @@ QVariant GSmartPetCare::idEmployeSaisi() const
     return QVariant();
 }
 
-// Champ « Salle » : l'utilisateur tape le numéro ; les salles déjà utilisées (base) sont proposées
-void GSmartPetCare::remplirCompletionSalles()
-{
-    QStringList salles;
-    for (const QString &sl : RendezVous::listerSalles())
-        if (sl.toInt() > 0 && !salles.contains(QString::number(sl.toInt())))
-            salles << QString::number(sl.toInt());
-    for (const QString &defaut : { QStringLiteral("1"), QStringLiteral("2") })
-        if (!salles.contains(defaut)) salles << defaut;
-    std::sort(salles.begin(), salles.end(), [](const QString &a, const QString &b) { return a.toInt() < b.toInt(); });
-
-    auto *completer = new QCompleter(salles, ui->lineEditSalleRdv);
-    completer->setCaseSensitivity(Qt::CaseInsensitive);
-    // setCompleter() supprime lui-même l'ancien completer (ne pas le supprimer une 2e fois)
-    ui->lineEditSalleRdv->setCompleter(completer);
-}
-
 void GSmartPetCare::rafraichirRdv()
 {
     remplirComboAnimaux();
-    remplirComboEmployes();
-    remplirCompletionSalles();
     chargerDepuisBase();
 }
 
@@ -590,32 +519,35 @@ void GSmartPetCare::rafraichirRdv()
 void GSmartPetCare::chargerDepuisBase()
 {
     QTableWidget *t = ui->tableWidgetRdv;
-    // Recherche (nom d'animal) et tri sont faits par Oracle : WHERE ... LIKE et ORDER BY
-    // (voir RendezVous::afficher). Tri : 0 date, 1 heure, 2 animal, 3 priorité, 4 durée.
-    const QList<QStringList> lignes = RendezVous::afficher(ui->lineEditRechercheRdv->text(),
-                                                          static_cast<RendezVous::Tri>(ui->comboBoxTriRdv->currentIndex()));
+    const QList<QStringList> lignes = m_rdv.afficher();
 
-    if (lignes.isEmpty() && !RendezVous::getDerniereErreur().isEmpty()) {
+    if (lignes.isEmpty() && !m_rdv.getDerniereErreur().isEmpty()) {
         QMessageBox::warning(this, "Base de données",
-                             "Impossible de lire les rendez-vous :\n" + RendezVous::getDerniereErreur());
+                             "Impossible de lire les rendez-vous :\n" + m_rdv.getDerniereErreur());
     }
 
-    // l : ID, priorité, durée, type, salle, heure, date, nom animal, id animal, id employé, nom employé
     t->setRowCount(0);
     for (const QStringList &l : lignes) {
+        // l : ID, priorité, durée, type, salle, heure, date, nom animal, id animal, id employé
         const int idNum = l[0].toInt();
         QStringList valeurs = l.mid(0, 7);
-        valeurs[ColId] = formaterId(idNum);   // 8 -> 08
-        valeurs << l[7] << l[8] << l[10] << l[9];   // Animal, Id animal, Employé, Id employé
+        valeurs[ColId] = QString("%1").arg(idNum, 2, 10, QChar('0'));   // 1 -> 01, 12 -> 12
+        valeurs << l[7];                                                     // nom de l'animal (colonne 7)
 
         const int row = t->rowCount();
         t->insertRow(row);
         remplirLigne(row, valeurs);
+        // id employé et id animal affichés dans leurs colonnes (l[9] = ID_EMPLOYE, l[8] = ID_ANIMAL)
+        for (const auto &cv : { qMakePair(m_colIdEmploye, l[9]), qMakePair(m_colIdAnimal, l[8]) }) {
+            auto *it = new QTableWidgetItem(cv.second);
+            it->setTextAlignment(Qt::AlignCenter);
+            it->setToolTip(cv.second);
+            t->setItem(row, cv.first, it);
+        }
         t->item(row, ColId)->setData(RoleIdAnimal,  l[8].isEmpty()  ? QVariant() : QVariant(l[8].toInt()));
         t->item(row, ColId)->setData(RoleIdEmploye, l[9].isEmpty() ? QVariant() : QVariant(l[9].toInt()));
         ajouterBoutonsAction(row);
     }
-    RendezVous::colorerStatuts(t);    // lignes confirmées en vert
 }
 
 // Boutons « Modifier » / « Supprimer » de la colonne Actions.
@@ -668,18 +600,17 @@ void GSmartPetCare::nouveauFormulaire()
     ui->labelDetailTitreRdv->setText("Ajouter un rendez-vous");
     ui->pushButtonEnregistrerRdv->setText("Enregistrer");
 
-    ui->lineEditIdRdv->setText(formaterId(RendezVous::prochainId()));   // prochain ID, automatique
-    ui->dateEditRdv->setMinimumDate(QDate::currentDate());   // pas de date dans le passé
+    // ID automatique : prochain numéro libre (01, 02, 03...), non modifiable
+    ui->lineEditIdRdv->setText(QString("%1").arg(m_rdv.prochainId(), 2, 10, QChar('0')));
     ui->dateEditRdv->setDate(QDate::currentDate());
     ui->timeEditRdv->setTime(QTime(9, 0));
     ui->comboBoxTypeRdv->setCurrentIndex(0);
     ui->spinBoxDureeRdv->setValue(0);
     ui->comboBoxPrioriteRdv->setCurrentIndex(0);
-    ui->lineEditSalleRdv->clear();
+    ui->comboBoxSalleRdv->setCurrentIndex(0);
     if (m_checkEmail) m_checkEmail->setChecked(false);
     if (m_comboAnimal)  m_comboAnimal->setCurrentIndex(0);
     if (m_editIdAnimal) m_editIdAnimal->clear();
-    if (m_comboEmploye) m_comboEmploye->setCurrentIndex(0);
     if (m_editIdEmploye) m_editIdEmploye->clear();
 }
 
@@ -693,13 +624,9 @@ void GSmartPetCare::modifierLigne(int r)
     selectionnerCombo(ui->comboBoxPrioriteRdv, texte(ColPriorite));
     ui->spinBoxDureeRdv->setValue(texte(ColDuree).toInt());
     selectionnerCombo(ui->comboBoxTypeRdv,     texte(ColType));
-    ui->lineEditSalleRdv->setText(texte(ColSalle));
+    selectionnerCombo(ui->comboBoxSalleRdv,    texte(ColSalle));
     ui->timeEditRdv->setTime(QTime::fromString(texte(ColHeure), "HH:mm"));
-    // Un ancien rendez-vous (date déjà passée) doit pouvoir s'afficher : on abaisse le minimum
-    // jusqu'à sa date ; l'enregistrement refusera quand même une date passée.
-    const QDate dateRdv = QDate::fromString(texte(ColDate), "dd/MM/yyyy");
-    ui->dateEditRdv->setMinimumDate(qMin(dateRdv, QDate::currentDate()));
-    ui->dateEditRdv->setDate(dateRdv);
+    ui->dateEditRdv->setDate(QDate::fromString(texte(ColDate), "dd/MM/yyyy"));
 
     const QVariant idAnimal = t->item(r, ColId) ? t->item(r, ColId)->data(RoleIdAnimal) : QVariant();
     if (m_comboAnimal) {
@@ -708,13 +635,10 @@ void GSmartPetCare::modifierLigne(int r)
     }
     if (m_editIdAnimal)
         m_editIdAnimal->setText(idAnimal.isValid() ? idAnimal.toString() : QString());
-    const QVariant idEmp = t->item(r, ColId) ? t->item(r, ColId)->data(RoleIdEmploye) : QVariant();
-    if (m_comboEmploye) {
-        const int i = idEmp.isValid() ? m_comboEmploye->findData(idEmp.toInt()) : 0;
-        m_comboEmploye->setCurrentIndex(i >= 0 ? i : 0);
-    }
-    if (m_editIdEmploye)
+    if (m_editIdEmploye) {
+        const QVariant idEmp = t->item(r, ColId) ? t->item(r, ColId)->data(RoleIdEmploye) : QVariant();
         m_editIdEmploye->setText(idEmp.isValid() ? idEmp.toString() : QString());
+    }
 
     m_ligneEnModification = r;
     ui->labelDetailTitreRdv->setText("Modifier le rendez-vous");
@@ -743,23 +667,6 @@ void GSmartPetCare::enregistrerRdv()
         return;
     }
 
-    if (ui->dateEditRdv->date() < QDate::currentDate()) {
-        QMessageBox::warning(this, "Date invalide",
-                             QString::fromUtf8("La date du rendez-vous ne peut pas être dans le passé.\n"
-                                               "Choisissez aujourd'hui ou une date future."));
-        ui->dateEditRdv->setFocus();
-        return;
-    }
-
-    bool salleOk = false;
-    const int numSalle = ui->lineEditSalleRdv->text().trimmed().toInt(&salleOk);
-    if (!salleOk || numSalle <= 0) {
-        QMessageBox::warning(this, "Salle invalide",
-                             QString::fromUtf8("La salle doit être un nombre positif (ex. 1, 2, 3)."));
-        ui->lineEditSalleRdv->setFocus();
-        return;
-    }
-
     // ID_ANIMAL est obligatoire dans la table RENDEZ_VOUS (NOT NULL)
     if (!idAnimalSaisi().isValid()) {
         QMessageBox::warning(this, "Champ obligatoire",
@@ -772,99 +679,62 @@ void GSmartPetCare::enregistrerRdv()
         return;
     }
 
-    // ID_EMPLOYEE est obligatoire lui aussi : l'employé doit exister dans la table EMPLOYE
+    // ID_EMPLOYE est obligatoire lui aussi : l'employé doit exister dans la table EMPLOYE
     if (!idEmployeSaisi().isValid()) {
         QMessageBox::warning(this, "Champ obligatoire",
-                             QString::fromUtf8("Veuillez choisir un employé dans la liste."));
-        if (m_comboEmploye) m_comboEmploye->setFocus();
-        else if (m_editIdEmploye) m_editIdEmploye->setFocus();
+                             QString::fromUtf8("Veuillez saisir l'ID de l'employé (nombre)."));
+        if (m_editIdEmploye) m_editIdEmploye->setFocus();
         return;
     }
-    if (!RendezVous::employeExiste(idEmployeSaisi().toInt())) {
+    if (!m_rdv.employeExiste(idEmployeSaisi().toInt())) {
         QMessageBox::warning(this, "Employé introuvable",
                              QString::fromUtf8("Aucun employé n'a l'ID %1 dans la base.").arg(idEmployeSaisi().toInt()));
-        if (m_comboEmploye) m_comboEmploye->setFocus();
-        else if (m_editIdEmploye) m_editIdEmploye->setFocus();
+        if (m_editIdEmploye) m_editIdEmploye->setFocus();
         return;
     }
-    if (!RendezVous::animalExiste(idAnimalSaisi().toInt())) {
+    if (!m_rdv.animalExiste(idAnimalSaisi().toInt())) {
         QMessageBox::warning(this, "Animal introuvable",
                              QString::fromUtf8("Aucun animal n'a l'ID %1 dans la base.").arg(idAnimalSaisi().toInt()));
         if (m_editIdAnimal) m_editIdAnimal->setFocus();
         return;
     }
 
-    // ID_RDV : automatique (prochain numéro libre) à l'ajout, inchangé en modification
+    // ID_RDV : automatique. Modification -> on garde l'ID de la ligne ; ajout -> prochain numéro libre.
     const int id = modification
                        ? idNumerique(t->item(m_ligneEnModification, ColId)->text())
-                       : RendezVous::prochainId();
+                       : m_rdv.prochainId();
 
     const QString priorite = ui->comboBoxPrioriteRdv->currentText().trimmed();
     const int     duree    = ui->spinBoxDureeRdv->value();
     const QString type     = ui->comboBoxTypeRdv->currentText().trimmed();
-    const QString salle    = QString::number(numSalle);
+    const QString salle    = ui->comboBoxSalleRdv->currentText().trimmed();
     const QTime   heure    = ui->timeEditRdv->time();
     const QDate   date     = ui->dateEditRdv->date();
     const QVariant animal  = idAnimalSaisi();
     const QVariant employe = idEmployeSaisi();
 
-    // Un seul objet RendezVous porte les données du formulaire : c'est lui qui vérifie, puis s'enregistre
-    const RendezVous rdv(id, priorite, duree, type, salle, heure, date,
-                         animal.toInt(), employe.toInt());
-
-    // Blocage des conflits : même salle, même employé ou même animal sur un créneau qui se chevauche.
-    // Rien n'est enregistré (ni e-mail envoyé) ; on propose le premier créneau libre selon la priorité.
-    const QStringList conflits = rdv.conflits();
-    if (!conflits.isEmpty()) {
-        const int niveau = RendezVous::niveauPriorite(priorite);
-        const QList<QPair<QDateTime, int>> propositions =
-            rdv.proposerCreneaux(qMax(date, QDate::currentDate()), 1);
-
-        QString message = QString::fromUtf8("Ce rendez-vous est en conflit avec :\n\n• ")
-                          + conflits.join("\n• ")
-                          + QString::fromUtf8("\n\nL'enregistrement est bloqué.");
-        if (propositions.isEmpty()) {
-            QMessageBox::warning(this, "Conflit de rendez-vous",
-                                 message + QString::fromUtf8("\n\nAucun créneau libre trouvé pour ces critères : "
-                                                             "changez la salle, l'employé ou la durée."));
-        } else {
-            const QDateTime d = propositions.first().first;
-            const QString question = message
-                + QString::fromUtf8("\n\nPremier créneau libre%1 : le %2 à %3.\nVoulez-vous l'utiliser ?")
-                      .arg(niveau > 0 ? QString::fromUtf8(" (priorité respectée)") : QString(),
-                           d.date().toString("dd/MM/yyyy"), d.time().toString("HH:mm"));
-            if (QMessageBox::question(this, "Conflit de rendez-vous", question) == QMessageBox::Yes) {
-                if (d.date() < ui->dateEditRdv->minimumDate())
-                    ui->dateEditRdv->setMinimumDate(d.date());
-                ui->dateEditRdv->setDate(d.date());
-                ui->timeEditRdv->setTime(d.time());
-                // le formulaire est mis à jour : cliquez de nouveau sur « Enregistrer »
-            }
-        }
-        return;
-    }
-
-    // Métier avancé : l'ajout / la modification n'a lieu que si l'e-mail du propriétaire de l'animal est vérifié (code reçu par mail)
-    if (!rdv.verifierEmail(this, modification ? QString::fromUtf8("Modification d'un rendez-vous")
-                                               : QString::fromUtf8("Ajout d'un rendez-vous")))
-        return;                      // e-mail non vérifié : rien n'est enregistré, le formulaire reste tel quel
-
-    const bool ok = modification ? rdv.modifier() : rdv.ajouter();
+    const bool ok = modification
+                        ? m_rdv.modifier(id, priorite, duree, type, salle, heure, date, animal, employe)
+                        : m_rdv.ajouter (id, priorite, duree, type, salle, heure, date, animal, employe);
 
     if (!ok) {
         QMessageBox::critical(this, "Base de données",
-                              QString::fromUtf8("L'enregistrement a échoué :\n") + RendezVous::getDerniereErreur());
+                              QString::fromUtf8("L'enregistrement a échoué :\n") + m_rdv.getDerniereErreur());
         return;                      // on garde le formulaire tel quel pour corriger
     }
 
     chargerDepuisBase();             // le tableau reflète maintenant la base
-    nouveauFormulaire();
+    if (!modification)
+        nouveauFormulaire();         // après un ajout : formulaire vide
 
-    const QString idAffiche = formaterId(id);
+    const QString idAffiche = QString("%1").arg(id, 2, 10, QChar('0'));
     for (int r = 0; r < t->rowCount(); ++r) {
         if (t->item(r, ColId) && t->item(r, ColId)->text() == idAffiche) {
-            t->selectRow(r);
             t->scrollToItem(t->item(r, ColId));
+            if (modification)
+                modifierLigne(r);    // après une modification : le formulaire garde toutes les valeurs
+            else
+                t->selectRow(r);
             break;
         }
     }
@@ -881,21 +751,9 @@ void GSmartPetCare::supprimerLigne(int r)
     if (rep != QMessageBox::Yes)
         return;
 
-    // Le rendez-vous est relu dans la base : l'objet connaît son animal (donc l'e-mail du propriétaire)
-    RendezVous rdv;
-    if (!rdv.charger(idNumerique(idAffiche))) {
+    if (!m_rdv.supprimer(idNumerique(idAffiche))) {
         QMessageBox::critical(this, "Base de données",
-                              QString::fromUtf8("Impossible de lire le rendez-vous :\n") + RendezVous::getDerniereErreur());
-        return;
-    }
-
-    // Métier avancé : la suppression n'a lieu que si l'e-mail du propriétaire est vérifié (code reçu par mail)
-    if (!rdv.verifierEmail(this, QString::fromUtf8("Suppression d'un rendez-vous")))
-        return;                      // e-mail non vérifié : le rendez-vous est conservé
-
-    if (!rdv.supprimer()) {
-        QMessageBox::critical(this, "Base de données",
-                              QString::fromUtf8("La suppression a échoué :\n") + RendezVous::getDerniereErreur());
+                              QString::fromUtf8("La suppression a échoué :\n") + m_rdv.getDerniereErreur());
         return;
     }
 
@@ -908,7 +766,33 @@ void GSmartPetCare::supprimerLigne(int r)
 // ---------------------------------------------------------------------------
 void GSmartPetCare::afficherStatistiques()
 {
-    RendezVous::afficherStatistiques(this);     // fenêtre des statistiques (cartes + histogrammes)
+    const struct { const char *titre; const char *colonne; } blocs[] = {
+                  { "Par type",     "TYPE_RDV" },
+                  { "Par priorité", "PRIORITE" },
+                  { "Par salle",    "SALLE"    },
+                  };
+
+    QString texte;
+    int total = 0;
+    for (const auto &b : blocs) {
+        const auto lignes = m_rdv.compterPar(b.colonne);
+        if (lignes.isEmpty() && !m_rdv.getDerniereErreur().isEmpty()) {
+            QMessageBox::warning(this, "Statistiques",
+                                 QString::fromUtf8("Impossible de calculer les statistiques :\n") + m_rdv.getDerniereErreur());
+            return;
+        }
+        texte += QString::fromUtf8(b.titre) + " :\n";
+        int somme = 0;
+        for (const auto &l : lignes) {
+            texte += QString("   - %1 : %2\n").arg(l.first).arg(l.second);
+            somme += l.second;
+        }
+        texte += "\n";
+        total = somme;
+    }
+
+    QMessageBox::information(this, "Statistiques des rendez-vous",
+                             QString::fromUtf8("Nombre total de rendez-vous : %1\n\n").arg(total) + texte);
 }
 
 // ---------------------------------------------------------------------------
@@ -918,16 +802,8 @@ void GSmartPetCare::afficherStatistiques()
 // Bouton « Exporter PDF » : demande où enregistrer le fichier puis génère le PDF
 void GSmartPetCare::exporterPdf()
 {
-    // Les rendez-vous à exporter sont lus directement dans Oracle (même recherche et même tri
-    // que ceux choisis à l'écran), pas dans le tableau de l'interface.
-    const QList<QStringList> lignes = RendezVous::afficher(ui->lineEditRechercheRdv->text(),
-                                                          static_cast<RendezVous::Tri>(ui->comboBoxTriRdv->currentIndex()));
-    if (lignes.isEmpty()) {
-        if (!RendezVous::getDerniereErreur().isEmpty())
-            QMessageBox::warning(this, "Exporter PDF",
-                                 "Impossible de lire les rendez-vous :\n" + RendezVous::getDerniereErreur());
-        else
-            QMessageBox::information(this, "Exporter PDF", "Aucun rendez-vous à exporter.");
+    if (ui->tableWidgetRdv->rowCount() == 0) {
+        QMessageBox::information(this, "Exporter PDF", "Aucun rendez-vous à exporter.");
         return;
     }
 
@@ -944,7 +820,7 @@ void GSmartPetCare::exporterPdf()
     if (!chemin.endsWith(".pdf", Qt::CaseInsensitive))
         chemin += ".pdf";
 
-    if (!genererPdf(chemin, lignes)) {
+    if (!genererPdf(chemin)) {
         QMessageBox::critical(this, "Exporter PDF",
                               "Impossible de créer le fichier PDF.\n"
                               "Vérifiez que le fichier n'est pas ouvert dans un autre programme.");
@@ -959,8 +835,9 @@ void GSmartPetCare::exporterPdf()
 }
 
 // Construit le document (titre + tableau) et l'écrit dans le fichier PDF
-bool GSmartPetCare::genererPdf(const QString &chemin, const QList<QStringList> &lignes)
+bool GSmartPetCare::genererPdf(const QString &chemin)
 {
+    QTableWidget *t = ui->tableWidgetRdv;
 
     // Colonnes exportées (la colonne Actions est ignorée)
     const QStringList entetes = {
@@ -974,7 +851,7 @@ bool GSmartPetCare::genererPdf(const QString &chemin, const QList<QStringList> &
     html += QString("<p style='color:#6B7280;'>")
             + QString::fromUtf8("Exporté le ")
             + QDateTime::currentDateTime().toString("dd/MM/yyyy HH:mm")
-            + QString(" - %1 rendez-vous</p>").arg(lignes.size());
+            + QString(" - %1 rendez-vous</p>").arg(t->rowCount());
 
     html += "<table width='100%' cellspacing='0' cellpadding='7'>";
 
@@ -987,18 +864,17 @@ bool GSmartPetCare::genererPdf(const QString &chemin, const QList<QStringList> &
     }
     html += "</tr>";
 
-    // Lignes de données (lues dans Oracle) : ID, priorité, durée, type, salle, heure, date
-    for (int r = 0; r < lignes.size(); ++r) {
-        const QStringList &l = lignes.at(r);
-        QStringList valeurs = l.mid(0, 7);
-        valeurs[0] = formaterId(l[0].toInt());   // 8 -> 08
-
+    // Lignes de données
+    for (int r = 0; r < t->rowCount(); ++r) {
         const QString fond = (r % 2 == 0) ? "#FFFFFF" : "#EEF3F1";
         html += "<tr>";
         for (int col = 0; col < entetes.size(); ++col) {
+            const QTableWidgetItem *it = t->item(r, col);
+            const QString texte = it ? it->text() : QString();
+
             QString style = QString("background-color:%1; color:#1F2A37;").arg(fond);
             html += QString("<td align='center' style='%1'>%2</td>")
-                        .arg(style, valeurs[col].toHtmlEscaped());
+                        .arg(style, texte.toHtmlEscaped());
         }
         html += "</tr>";
     }
@@ -2055,7 +1931,7 @@ void GraphiqueService::paintEvent(QPaintEvent *)
 namespace {
 
 enum AnimalColonne { AnimalColId = 0, AnimalColNom, AnimalColEspece, AnimalColSexe, AnimalColNaissance, AnimalColProprietaire,
-               AnimalColTelephone, AnimalColSuivi, AnimalColActions, AnimalNbColonnes };
+               AnimalColTelephone, AnimalColSuivi, AnimalColPresence, AnimalColActions, AnimalNbColonnes };
 
 const QString kAJourAnimal = QString::fromUtf8("À jour");
 
@@ -2154,6 +2030,14 @@ void GSmartPetCare::configurerPageAnimaux()
     QHeaderView *h = t->horizontalHeader();
     // Colonnes larges et aérées : largeurs de base confortables (voir ajusterColonnesAnimaux),
     // barre de défilement horizontale si la fenêtre est trop étroite plutôt que des colonnes écrasées.
+    // Colonne « Présence » (Smart Cage) ajoutée avant « Actions »
+    {
+        const QTableWidgetItem *ancienne = t->horizontalHeaderItem(AnimalColPresence);
+        const QString texteActions = ancienne ? ancienne->text() : QStringLiteral("Actions");
+        t->setColumnCount(AnimalNbColonnes);
+        t->setHorizontalHeaderItem(AnimalColPresence, new QTableWidgetItem(QString::fromUtf8("Présence")));
+        t->setHorizontalHeaderItem(AnimalColActions, new QTableWidgetItem(texteActions));
+    }
     h->setMinimumSectionSize(70);
     h->setFixedHeight(48);
     h->setDefaultAlignment(Qt::AlignCenter);
@@ -2213,6 +2097,7 @@ void GSmartPetCare::ajusterColonnesAnimaux()
     largeur[AnimalColProprietaire] = 190;
     largeur[AnimalColTelephone]    = 160;
     largeur[AnimalColSuivi]        = 200;
+    largeur[AnimalColPresence]     = 140;
     largeur[AnimalColActions]      = 230;
 
     int total = 0;
@@ -2294,6 +2179,14 @@ void GSmartPetCare::rafraichirTableAnimaux()
             const bool aJour = a.suiviSante.compare(kAJourAnimal, Qt::CaseInsensitive) == 0;
             suivi->setForeground(aJour ? QColor("#0F766E") : QColor("#B45309"));
             t->setItem(r, AnimalColSuivi, suivi);
+
+            // Smart Cage : présence lue dans Oracle (colonne PRESENCE_CAGE)
+            QTableWidgetItem *presence = celluleAnimal(a.presence_cage == 1 ? QString::fromUtf8("Présent")
+                                                     : a.presence_cage == 0 ? QString::fromUtf8("Absent")
+                                                                            : QStringLiteral("-"));
+            if (a.presence_cage == 1)      presence->setForeground(QColor("#0F766E"));
+            else if (a.presence_cage == 0) presence->setForeground(QColor("#C0392B"));
+            t->setItem(r, AnimalColPresence, presence);
 
             // Boutons « Modifier » / « Supprimer » de la ligne
             auto *actions = new QWidget(t);
@@ -3093,4 +2986,49 @@ bool GSmartPetCare::genererPdfAnimaux(const QString &chemin, const QVector<Anima
 
     const QFileInfo info(chemin);
     return info.exists() && info.size() > 0;
+}
+
+// ============================================================================
+// NOTIFICATION : petit message (toast) en haut de la fenetre, masque apres 3 s
+//   succes = true  -> fond vert (acces autorise)
+//   succes = false -> fond rouge (acces refuse)
+// ============================================================================
+void GSmartPetCare::afficherNotification(const QString &texte, bool succes)
+{
+    if (!m_toast) {                                   // creation au premier appel
+        m_toast = new QLabel(this);
+        m_toast->setAlignment(Qt::AlignCenter);
+        m_toast->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_toast->hide();
+
+        m_toastEffet = new QGraphicsOpacityEffect(m_toast);
+        m_toast->setGraphicsEffect(m_toastEffet);
+
+        // fondu de disparition
+        m_toastAnim = new QPropertyAnimation(m_toastEffet, "opacity", this);
+        m_toastAnim->setDuration(400);
+        m_toastAnim->setStartValue(1.0);
+        m_toastAnim->setEndValue(0.0);
+        connect(m_toastAnim, &QPropertyAnimation::finished, m_toast, &QLabel::hide);
+
+        // delai d'affichage avant le fondu
+        m_toastTimer = new QTimer(this);
+        m_toastTimer->setSingleShot(true);
+        connect(m_toastTimer, &QTimer::timeout, m_toastAnim, [this]() { m_toastAnim->start(); });
+    }
+
+    m_toastAnim->stop();                              // annuler un fondu en cours
+    m_toastTimer->stop();
+
+    m_toast->setStyleSheet(QString("background-color: %1; color: white; border-radius: 10px;"
+                                   "padding: 12px 24px; font-size: 15px; font-weight: bold;")
+                               .arg(succes ? "#2e9d57" : "#c0392b"));
+    m_toast->setText(texte);
+    m_toast->adjustSize();
+    m_toast->move((width() - m_toast->width()) / 2, 90);   // centre, sous le bandeau du haut
+    m_toastEffet->setOpacity(1.0);
+    m_toast->show();
+    m_toast->raise();                                 // au-dessus des autres widgets
+
+    m_toastTimer->start(3000);                        // visible 3 secondes
 }
