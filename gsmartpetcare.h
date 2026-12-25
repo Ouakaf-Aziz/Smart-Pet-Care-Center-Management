@@ -14,19 +14,22 @@
 #include "service.h"
 #include "animal.h"
 #include "employe.h"
-#include "arduino.h"          // AJOUT atelier Arduino
+#include "arduino.h"          // atelier Arduino
+
+#include <QByteArray>
+#include <QTimer>
 
 QT_BEGIN_NAMESPACE
 namespace Ui { class GSmartPetCare; }
 class QComboBox;
-class QLineEdit;
-class QCheckBox;
-class QDialog;
-class QResizeEvent;
 class QLabel;
 class QTimer;
 class QGraphicsOpacityEffect;
 class QPropertyAnimation;
+class QLineEdit;
+class QCheckBox;
+class QDialog;
+class QResizeEvent;
 QT_END_NAMESPACE
 
 // Fenêtre principale : navigation entre les pages + modules intégrés.
@@ -98,6 +101,8 @@ private:
     QTimer *m_toastTimer = nullptr;
     QGraphicsOpacityEffect *m_toastEffet = nullptr;
     QPropertyAnimation *m_toastAnim = nullptr;
+
+private:
     BaseEmployes m_baseEmployes;
     Connexion *m_connexion = nullptr;
     GestionEmployes *m_employes = nullptr;
@@ -120,9 +125,11 @@ private:
     // ----- Page « Gestion des rendez-vous » -----
     void initialiserRdv();
     void configurerTableau();
-    void ajouterChampsManquants(); // crée « Animal » et « ID employé » dans le formulaire s'ils n'existent pas
+    void ajouterChampsManquants(); // crée « Animal », « Employé » et « ID employé » dans le formulaire s'ils n'existent pas
     void chargerDepuisBase();      // remplit le tableau avec la table RENDEZ_VOUS
     void remplirComboAnimaux();    // liste déroulante « Animal » depuis la table ANIMAL
+    void remplirComboEmployes();   // liste déroulante « Employé » depuis la table EMPLOYE
+    void remplirCompletionSalles(); // propositions du champ texte « Salle »
     void rafraichirRdv();          // relit les animaux et les rendez-vous depuis la base
     QVariant idAnimalSaisi() const;
     QVariant idEmployeSaisi() const;
@@ -132,7 +139,7 @@ private:
     void modifierLigne(int row);   // charge la ligne dans le formulaire
     void supprimerLigne(int row);
     void nouveauFormulaire();      // formulaire vide, mode « Ajouter »
-    bool genererPdf(const QString &chemin);
+    bool genererPdf(const QString &chemin, const QList<QStringList> &lignes);   // lignes lues en SQL
 
     // ----- Module Animal : interface et état d'affichage -----
     void configurerPageAnimaux();
@@ -151,15 +158,15 @@ private:
     QVector<Animal> m_vueAnimaux;
     int m_idEnModification = -1;
 
-    RendezVous m_rdv;                 // accès à la base de données (toutes les requêtes SQL)
+
+    // (toutes les requêtes SQL des rendez-vous sont dans la classe RendezVous : méthodes statiques)
     int m_ligneEnModification = -1;   // -1 = mode « Ajouter »
-    int m_colIdEmploye = -1;          // colonne « id employe »
-    int m_colIdAnimal  = -1;          // colonne « Id animal »
     int m_colAnimal = -1;             // colonne « Animal » du tableau (-1 si absente)
     int m_colAction = 7;              // colonne « Actions » (toujours la dernière)
     QComboBox *m_comboAnimal = nullptr;
     QLineEdit *m_editIdAnimal = nullptr;
     QLineEdit *m_editIdEmploye = nullptr;
+    QComboBox *m_comboEmploye = nullptr;
     QCheckBox *m_checkEmail  = nullptr;
 };
 
